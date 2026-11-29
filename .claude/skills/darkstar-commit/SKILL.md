@@ -1,10 +1,11 @@
 ---
-description: Commit a completed OpenSpec change
+name: darkstar-commit
+description: Commit a completed OpenSpec change in Darkstar: stage only its files, conventional message, no AI attribution. Use when the user OKs committing a finished change.
 ---
 
 Commit all files related to a completed change.
 
-**Input**: The argument after `/commit` is the change name (kebab-case), AND/OR a plain description of what to commit. If omitted, infer from context or ask.
+**Input**: The argument after `/darkstar-commit` is the change name (kebab-case), AND/OR a plain description of what to commit. If omitted, infer from context or ask.
 
 **Steps**
 
@@ -99,7 +100,7 @@ Pre-commit hook failed with the following output:
 
 <hook output>
 
-The commit was not created. Fix the issue above and run `/commit` again.
+The commit was not created. Fix the issue above and run `/darkstar-commit` again.
 ```
 
 **Guardrails**

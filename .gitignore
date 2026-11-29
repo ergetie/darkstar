@@ -39,34 +39,23 @@ backend/static/
 # Databases
 *.db
 *.db-journal
-data/planner_learning.db
-data/executor_history.db
-data/history.db
+data/
 planner_learning.db
 
 
 # Generated files
 
-data/scheduler_status.json
-data/recorder_state.json
-data/load_profile_last_good.json
-data/nordpool_last_good.json
-data/installation_stats.*.json
 telemetry_receiver/.env
 telemetry_receiver/*.sqlite3*
-data/strategy_history.json
 schedule.json
-data/*.backup*
 *.backup*.db
 *.bak
 temp_config_*.yaml
 temp_secrets.txt
 kepler_debug.lp
-data/kepler_debug.lp
 config_check.json
 energy_check.json
 logs.json
-data/cache/
 /json
 /sys
 /yaml
@@ -85,7 +74,6 @@ Thumbs.db
 # RL models (ignored)
 ml/models/antares_*
 ml/models/backup/
-data/ml/models/
 !ml/models/defaults/
 
 # Legacy n8n workflows (not needed in Darkstar)
@@ -95,52 +83,24 @@ Helios*.json
 calculate_metrics_n8n.js
 
 # DB & Logs
-data/planner_learning.db.*
-data/darkstar.log.*
 
 gsd-template/
-data/planner_learning.db-shm
 .gitignore
-data/planner_learning.db-wal
 
 # Config backups
 config.yaml.backup*
 config.yaml.pre*
 config.yaml.bak
 config.yaml.bak_test
-.claude/commands/opsx/apply.md
-.claude/commands/opsx/archive.md
-.claude/commands/opsx/explore.md
-.claude/commands/opsx/propose.md
-.claude/skills/openspec-apply-change/SKILL.md
-.claude/skills/openspec-archive-change/SKILL.md
-.claude/skills/openspec-explore/SKILL.md
-.claude/skills/openspec-propose/SKILL.md
-.claude/commands/opsx/bulk-archive.md
-.claude/commands/opsx/continue.md
-.claude/commands/opsx/ff.md
-.claude/commands/opsx/new.md
-.claude/commands/opsx/onboard.md
-.claude/commands/opsx/sync.md
-.claude/commands/opsx/verify.md
-.claude/skills/openspec-bulk-archive-change/SKILL.md
-.claude/skills/openspec-continue-change/SKILL.md
-.claude/skills/openspec-ff-change/SKILL.md
-.claude/skills/openspec-new-change/SKILL.md
-.claude/skills/openspec-onboard/SKILL.md
-.claude/skills/openspec-sync-specs/SKILL.md
-.claude/skills/openspec-verify-change/SKILL.md
-data/test_planner.db-shm
+# OpenSpec-generated skills (links into .agents/skills, refreshed by `openspec update`)
+.claude/skills/openspec
+.claude/skills/openspec-*
 .gitignore
-data/test_planner.db-wal
-data/ev_multi_day_state.json
-data/ev_multi_day_state.json.lock
 
 # Agent skills (auto-generated scaffolding, per-client like .agent/, .opencode/, .gemini/)
 .agents/
 
 # Onboarding progress is local runtime state
-data/onboarding_state.json
 
 # Personal tooling, not part of the app
 ops/
