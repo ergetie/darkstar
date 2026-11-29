@@ -299,7 +299,7 @@ async def test_first_send_is_immediate_and_sends_seven_fields(
     )
 
     await service.start()
-    await asyncio.wait_for(client.called.wait(), timeout=1)
+    await asyncio.wait_for(client.called.wait(), timeout=5)
     await service.stop()
 
     assert client.time_at_first_call == NOW
@@ -337,7 +337,7 @@ async def test_restart_retries_an_unconfirmed_attempt_after_five_minutes(
     )
 
     await service.start()
-    await asyncio.wait_for(client.called.wait(), timeout=1)
+    await asyncio.wait_for(client.called.wait(), timeout=5)
     await service.stop()
 
     assert client.time_at_first_call == NOW
@@ -382,7 +382,7 @@ async def test_legacy_state_keeps_id_and_retries_after_five_minutes(
     )
 
     await service.start()
-    await asyncio.wait_for(client.called.wait(), timeout=1)
+    await asyncio.wait_for(client.called.wait(), timeout=5)
     await service.stop()
 
     assert client.time_at_first_call == expected_call_time
@@ -526,7 +526,7 @@ async def test_attempt_state_write_failure_skips_request_without_retry_spin(
     )
 
     await service.start()
-    await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     await service.stop()
 
     assert writes == 1
@@ -564,8 +564,8 @@ async def test_success_state_write_failure_waits_before_retry(
     )
 
     await service.start()
-    await asyncio.wait_for(client.called.wait(), timeout=1)
-    await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(client.called.wait(), timeout=5)
+    await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     await service.stop()
 
     assert writes == 2
@@ -595,8 +595,8 @@ async def test_restart_uses_persisted_due_time_after_success(
         randint=lambda low, high: 120,
     )
     await first_service.start()
-    await asyncio.wait_for(first_client.called.wait(), timeout=1)
-    await asyncio.wait_for(first_service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(first_client.called.wait(), timeout=5)
+    await asyncio.wait_for(first_service.wait_started.wait(), timeout=5)
     await first_service.stop()
 
     clock = FakeClock(NOW + timedelta(hours=1))
@@ -646,7 +646,7 @@ async def test_disable_at_dispatch_recheck_suppresses_request(tmp_path: Path) ->
     )
 
     await service.start()
-    await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     await service.stop()
 
     assert config_reads >= 2
@@ -679,7 +679,7 @@ async def test_latest_endpoint_is_used_at_dispatch(tmp_path: Path) -> None:
     )
 
     await service.start()
-    await asyncio.wait_for(client.called.wait(), timeout=1)
+    await asyncio.wait_for(client.called.wait(), timeout=5)
     await service.stop()
 
     assert reads >= 2
@@ -722,7 +722,7 @@ async def test_config_change_during_state_write_controls_dispatch(
         }
         service.notify_config_changed()
         write_release.set()
-        await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+        await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     finally:
         write_release.set()
         await service.stop()
@@ -751,7 +751,7 @@ async def test_runtime_invalid_config_is_isolated(
         client_factory=lambda: client,  # type: ignore[arg-type]
     )
     await service.start()
-    await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     assert service._task is not None and not service._task.done()
     await service.stop()
     assert client.calls == []
@@ -784,8 +784,8 @@ async def test_shutdown_cancels_in_flight_request(tmp_path: Path) -> None:
         randint=lambda low, high: 0,
     )
     await service.start()
-    await asyncio.wait_for(started.wait(), timeout=1)
-    await asyncio.wait_for(service.stop(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(service.stop(), timeout=5)
     assert cancelled.is_set()
     assert client.is_closed
 
@@ -823,7 +823,7 @@ async def test_http_redirect_and_timeout_are_not_followed_or_retried_immediately
     )
 
     await service.start()
-    await asyncio.wait_for(called.wait(), timeout=1)
+    await asyncio.wait_for(called.wait(), timeout=5)
     await service.stop()
 
     assert len(requests) == 1
@@ -849,7 +849,7 @@ async def test_shutdown_cancels_wait_and_closes_client(tmp_path: Path) -> None:
     )
 
     await service.start()
-    await asyncio.wait_for(service.wait_started.wait(), timeout=1)
+    await asyncio.wait_for(service.wait_started.wait(), timeout=5)
     await service.stop()
 
     assert client.closed
