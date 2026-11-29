@@ -84,6 +84,10 @@ git commit -m "feat(executor): migrate to async aiohttp HTTP client" \
   -m "Fixes critical issue where executor froze when inverter became unresponsive."
 ```
 
+**No AI attribution**: never add `Co-Authored-By:` trailers for AI tools, session links or "Generated with ..." lines to commits or PR bodies. The human author owns the change.
+
+**OpenSpec**: maintainer changes go through OpenSpec (`openspec/changes/<name>/`), then are archived so `openspec/specs/` stays correct. Contributor PRs get their OpenSpec change from the maintainer at merge.
+
 ---
 
 ## Troubleshooting

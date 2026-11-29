@@ -43,6 +43,18 @@ cd frontend && pnpm test:e2e
 
 Changes should include tests: a regression test for a bug fix and tests for new behavior. Backend tests live in `tests/`, frontend tests sit next to the code as `*.test.ts(x)`.
 
+## OpenSpec workflow
+
+Darkstar uses [OpenSpec](https://github.com/Fission-AI/OpenSpec) to keep the specs in `openspec/specs/` in step with the code. Contributors do not need to use it: when a pull request is merged, the maintainer adds and archives the OpenSpec change.
+
+If you already use OpenSpec, an included change is welcome. Install the CLI with `npm install -g @fission-ai/openspec@latest`, run `openspec init` and see `openspec/changes/archive/` for examples.
+
+## AI-assisted contributions
+
+AI assistants are welcome, but the person who opens the pull request is the author and is fully responsible for every line, including AI-written code. Read and understand it, run the checks and be able to explain it.
+
+Do not add AI attribution to commits or pull requests: no `Co-Authored-By:` trailers naming an AI tool, no session links and no "Generated with ..." lines. Configure your tool to turn these off if it adds them by default.
+
 ## Commit messages
 
 Use [Conventional Commits](https://www.conventionalcommits.org/) with a short single-line subject and optional extra `-m` lines for detail:

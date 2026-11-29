@@ -17,6 +17,7 @@
 ## Checklist
 
 - [ ] Commit messages follow Conventional Commits
+- [ ] No AI attribution trailers/links; I take responsibility for this change
 - [ ] UI changes follow `docs/design-system/AI_GUIDELINES.md`
 - [ ] No `config.yaml`, `secrets.yaml`, databases or other runtime data are included
 - [ ] Docs updated where behavior changed
