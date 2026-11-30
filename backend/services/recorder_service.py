@@ -12,7 +12,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
@@ -27,6 +27,11 @@ logger = logging.getLogger("darkstar.services.recorder")
 
 # Meter-delta state of earlier versions; slot energy is integrated statelessly now.
 OBSOLETE_STATE_FILE = Path("data/recorder_state.json")
+
+CONFIG_PATH = Path("config.yaml")
+
+# Sentinel for "no failed config load warned about"; None is a stat failure.
+_NO_FAILURE = object()
 
 
 @dataclass
@@ -53,6 +58,10 @@ class RecorderService:
         self._status = RecorderStatus()
         self._config: dict[str, Any] = {}
         self._disaggregator: LoadDisaggregator | None = None
+        # st_mtime_ns of the last successfully loaded config.yaml.
+        self._config_mtime_ns: int | None = None
+        # Failing mtime already warned about (None: stat failed); _NO_FAILURE when healthy.
+        self._failed_mtime_ns: int | None | object = _NO_FAILURE
 
     @property
     def status(self) -> RecorderStatus:
@@ -96,14 +105,64 @@ class RecorderService:
 
         logger.info("RecorderService stopped")
 
+    @staticmethod
+    def _read_config() -> dict[str, Any]:
+        """Parse config.yaml; raise on read/YAML errors or non-mapping content (empty: ``{}``)."""
+        with CONFIG_PATH.open(encoding="utf-8") as f:
+            data: Any = yaml.safe_load(f)
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a mapping, got {type(data).__name__}")
+        return cast("dict[str, Any]", data)
+
     def _load_config(self) -> dict[str, Any]:
+        """Parse config.yaml; any error is logged and yields ``{}``."""
         try:
-            with Path("config.yaml").open(encoding="utf-8") as f:
-                result: dict[str, Any] = yaml.safe_load(f) or {}
-                return result
+            return self._read_config()
         except Exception as e:
             logger.error(f"Failed to load config: {e}")
             return {}
+
+    @staticmethod
+    def _config_mtime_ns_or_none() -> int | None:
+        try:
+            return CONFIG_PATH.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def reload_config_if_changed(self) -> None:
+        """Apply config.yaml changes (UI save or hand edit) to the next slot.
+
+        Parses the file only when its ``st_mtime_ns`` differs from the last successful
+        load. A failed stat or parse keeps the last good config and leaves the mtime
+        unrecorded, so the next slot retries; it warns once per failing mtime. The
+        disaggregator is rebuilt only when the parsed content differs.
+        """
+        mtime_ns: int | None = None
+        try:
+            mtime_ns = CONFIG_PATH.stat().st_mtime_ns
+            if mtime_ns == self._config_mtime_ns:
+                return
+            config = self._read_config()
+            if not config:
+                raise ValueError("file is empty")
+        except Exception as e:
+            if self._failed_mtime_ns != mtime_ns:
+                self._failed_mtime_ns = mtime_ns
+                logger.warning(
+                    f"Recorder keeps its previous configuration (config.yaml: {e}); "
+                    "retrying next slot"
+                )
+            return
+
+        self._config_mtime_ns = mtime_ns
+        self._failed_mtime_ns = _NO_FAILURE
+        if config == self._config:
+            return
+        self._config = config
+        self._disaggregator = LoadDisaggregator(config)
+        logger.info("Recorder configuration reloaded from config.yaml")
 
     async def _record_with_retry(self) -> bool:
         """
@@ -123,10 +182,16 @@ class RecorderService:
         # Wait 5 seconds to allow pending DB writes/ML processes to complete
         await asyncio.sleep(5)
 
+        # Pick up settings changed since the previous slot (sensors, EV chargers, heaters),
+        # then snapshot them so every attempt of this slot uses the same config.
+        self.reload_config_if_changed()
+        config = self._config
+        disaggregator = self._disaggregator
+
         max_retries = 2
         for attempt in range(1, max_retries + 1):
             try:
-                await record_observation_from_current_state(self._config, self._disaggregator)
+                await record_observation_from_current_state(config, disaggregator)
                 self._status.last_record_at = datetime.now(UTC)
                 return True
             except Exception as e:
@@ -150,7 +215,12 @@ class RecorderService:
         """Main recorder loop."""
         logger.info("Recorder loop starting...")
 
-        self._config = self._load_config()
+        # Capture the mtime before parsing so a write during the parse is re-read next slot.
+        mtime_ns = self._config_mtime_ns_or_none()
+        config: dict[str, Any] = self._load_config()
+        self._config = config
+        if self._config and mtime_ns is not None:
+            self._config_mtime_ns = mtime_ns
 
         # 1. Backfill energy on startup
         try:
