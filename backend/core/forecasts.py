@@ -531,17 +531,7 @@ async def _get_forecast_data_async(
     azimuth_list: list[float] = []
     tilt_list: list[float] = []
     kwp_list: list[float] = []
-    if not solar_arrays or not isinstance(solar_arrays, list):  # type: ignore[unnecessary-isinstance-call]
-        # Fallback to legacy single array or default
-        _legacy_cfg: Any = system_config.get("solar_array", {})
-        solar_array: dict[str, Any] = (
-            cast("dict[str, Any]", _legacy_cfg) if isinstance(_legacy_cfg, dict) else {}
-        )
-        azimuth_list = [float(solar_array.get("azimuth", 180))]
-        tilt_list = [float(solar_array.get("tilt", 30))]
-        kwp_list = [float(solar_array.get("kwp", 5.0))]
-        logger.debug("Falling back to legacy solar_array for forecast")
-    else:
+    if isinstance(solar_arrays, list):  # type: ignore[unnecessary-isinstance-call]
         for i, _array in enumerate(solar_arrays):
             a_idx = i + 1
             array: dict[str, Any] = (
@@ -563,6 +553,16 @@ async def _get_forecast_data_async(
                 ti,
             )
 
+    # Filter out invalid arrays (kwp <= 0) - REV F62 fix
+    valid_arrays = [
+        (az, ti, kp)
+        for az, ti, kp in zip(azimuth_list, tilt_list, kwp_list, strict=False)
+        if kp > 0.0
+    ]
+    filtered_count = len(kwp_list) - len(valid_arrays)
+    if filtered_count > 0:
+        logger.warning("Filtered out %d solar array(s) with kwp <= 0.0", filtered_count)
+
     timezone = str(config.get("timezone", "Europe/Stockholm"))
     local_tz = pytz.timezone(timezone)
 
@@ -574,165 +574,155 @@ async def _get_forecast_data_async(
     incomplete_response = False
     resolution_hours = 0.25
 
-    try:
+    if not valid_arrays:
+        # Zero PV is a valid configuration: no API call, no placeholder array.
+        logger.info("No solar array with kwp > 0 configured; PV forecast is zero.")
+        pv_kwh_forecast = [0.0] * len(price_slots)
+        for slot in price_slots:
+            day = slot["start_time"].astimezone(local_tz).date().isoformat()
+            daily_pv_forecast[day] = 0.0
+        from backend.health import clear_forecast_errors
 
-        async def _fetch_forecast():
-            # Filter out invalid arrays (kwp <= 0) - REV F62 fix
-            valid_arrays = [
-                (az, ti, kp)
-                for az, ti, kp in zip(azimuth_list, tilt_list, kwp_list, strict=False)
-                if kp > 0.0
-            ]
+        clear_forecast_errors()
+    else:
+        try:
 
-            if not valid_arrays:
-                logger.warning(
-                    "No valid solar arrays with kwp > 0 found. Using default single array."
-                )
-                # Fallback to default single array
-                azimuth_list_clean = [0.0]  # Open-Meteo South is 0
-                tilt_list_clean = [30.0]
-                kwp_list_clean = [5.0]
-            else:
+            async def _fetch_forecast():
                 # Open-Meteo expects -180 to 180 (0=South, 90=West)
                 # Convert from HA (North=0, East=90, South=180, West=270)
                 azimuth_list_clean = [(arr[0] % 360) - 180 for arr in valid_arrays]
                 tilt_list_clean = [arr[1] for arr in valid_arrays]
                 kwp_list_clean = [arr[2] for arr in valid_arrays]
 
-                # Log which arrays were filtered out
-                filtered_count = len(kwp_list) - len(valid_arrays)
-                if filtered_count > 0:
-                    logger.warning("Filtered out %d solar array(s) with kwp <= 0.0", filtered_count)
+                summed_watts: dict[datetime, float] = {}
+                for array_no, (azimuth, tilt, kwp) in enumerate(
+                    zip(azimuth_list_clean, tilt_list_clean, kwp_list_clean, strict=True), start=1
+                ):
 
-            summed_watts: dict[datetime, float] = {}
-            for array_no, (azimuth, tilt, kwp) in enumerate(
-                zip(azimuth_list_clean, tilt_list_clean, kwp_list_clean, strict=True), start=1
-            ):
+                    async def _estimate_array(
+                        azimuth: float = azimuth, tilt: float = tilt, kwp: float = kwp
+                    ) -> Any:
+                        # Fresh session per attempt; only this array is retried.
+                        async with OpenMeteoSolarForecast(
+                            latitude=latitude,
+                            longitude=longitude,
+                            declination=tilt,
+                            azimuth=azimuth,
+                            dc_kwp=kwp,
+                            # Slots start at today 00:00 at the earliest; the library
+                            # default (92 days) only adds unused history.
+                            past_days=1,
+                        ) as forecast:
+                            return await forecast.estimate()
 
-                async def _estimate_array(
-                    azimuth: float = azimuth, tilt: float = tilt, kwp: float = kwp
-                ) -> Any:
-                    # Fresh session per attempt; only this array is retried.
-                    async with OpenMeteoSolarForecast(
-                        latitude=latitude,
-                        longitude=longitude,
-                        declination=tilt,
-                        azimuth=azimuth,
-                        dc_kwp=kwp,
-                        # Slots start at today 00:00 at the earliest; the library
-                        # default (92 days) only adds unused history.
-                        past_days=1,
-                    ) as forecast:
-                        return await forecast.estimate()
+                    estimate = await retry_async(
+                        _estimate_array,
+                        label=f"PV array {array_no}",
+                        is_transient=is_transient_pv_error,
+                    )
+                    for dt, watts in estimate.watts.items():
+                        summed_watts[dt] = summed_watts.get(dt, 0.0) + float(watts or 0.0)
 
-                estimate = await retry_async(
-                    _estimate_array,
-                    label=f"PV array {array_no}",
-                    is_transient=is_transient_pv_error,
+                return summed_watts
+
+            solar_data_dict = await _fetch_forecast()
+            if not solar_data_dict:
+                # An empty estimate must never turn into an all-zero forecast.
+                raise RuntimeError("Open-Meteo returned an empty PV estimate")
+
+            sorted_times = sorted(solar_data_dict.keys())
+            if len(sorted_times) > 1:
+                delta_seconds = abs((sorted_times[1] - sorted_times[0]).total_seconds())
+                resolution_hours = max(delta_seconds / 3600.0, 0.0001)
+            for dt in sorted_times:
+                value = solar_data_dict[dt]
+                dt_obj = dt
+                if dt_obj.tzinfo is None:
+                    dt_obj = pytz.UTC.localize(dt_obj)
+                local_date = dt_obj.astimezone(local_tz).date().isoformat()
+                energy_kwh = value * resolution_hours / 1000.0
+                daily_pv_forecast[local_date] = daily_pv_forecast.get(local_date, 0.0) + energy_kwh
+
+            # Map PV forecast to price slots (15 min resolution assumed)
+            # Match by canonical UTC instant: series keys are fixed-offset datetimes while
+            # slot starts may be pytz datetimes or pandas Timestamps (incl. DST fold).
+            watts_by_key = {_slot_key(dt): watts for dt, watts in solar_data_dict.items()}
+            known_kwh: dict[int, float] = {}
+            for slot_idx, slot in enumerate(price_slots):
+                watts = watts_by_key.get(_slot_key(slot["start_time"]))
+                if watts is not None:
+                    known_kwh[slot_idx] = watts * 0.25 / 1000.0
+
+            if len(known_kwh) < len(price_slots):
+                # Slots beyond the API horizon are estimated, never defaulted to zero.
+                filled = await _get_stored_openmeteo_pv_for_slots(price_slots, config, known_kwh)
+                if filled is None:
+                    raise RuntimeError("Open-Meteo response misses slots and no estimate exists")
+                pv_kwh_forecast, daily_pv_forecast, estimated_slots = filled
+                incomplete_response = True
+            else:
+                pv_kwh_forecast = [known_kwh[i] for i in range(len(price_slots))]
+
+            if incomplete_response:
+                from backend.health import record_forecast_error
+
+                record_forecast_error(
+                    RuntimeError("Open-Meteo forecast incomplete — using last known forecast"),
+                    context={
+                        "arrays": len(kwp_list),
+                        "fallback": "last_known_openmeteo",
+                        "estimated_slots": len(estimated_slots),
+                        "total_slots": len(price_slots),
+                    },
                 )
-                for dt, watts in estimate.watts.items():
-                    summed_watts[dt] = summed_watts.get(dt, 0.0) + float(watts or 0.0)
+                logger.warning(
+                    "Open-Meteo response missing slots; %d of %d slots estimated",
+                    len(estimated_slots),
+                    len(price_slots),
+                )
+            else:
+                # REV F60 Phase 7: Clear forecast errors after successful forecast
+                from backend.health import clear_forecast_errors
 
-            return summed_watts
+                clear_forecast_errors()
 
-        solar_data_dict = await _fetch_forecast()
-        if not solar_data_dict:
-            # An empty estimate must never turn into an all-zero forecast.
-            raise RuntimeError("Open-Meteo returned an empty PV estimate")
-
-        sorted_times = sorted(solar_data_dict.keys())
-        if len(sorted_times) > 1:
-            delta_seconds = abs((sorted_times[1] - sorted_times[0]).total_seconds())
-            resolution_hours = max(delta_seconds / 3600.0, 0.0001)
-        for dt in sorted_times:
-            value = solar_data_dict[dt]
-            dt_obj = dt
-            if dt_obj.tzinfo is None:
-                dt_obj = pytz.UTC.localize(dt_obj)
-            local_date = dt_obj.astimezone(local_tz).date().isoformat()
-            energy_kwh = value * resolution_hours / 1000.0
-            daily_pv_forecast[local_date] = daily_pv_forecast.get(local_date, 0.0) + energy_kwh
-
-        # Map PV forecast to price slots (15 min resolution assumed)
-        # Match by canonical UTC instant: series keys are fixed-offset datetimes while
-        # slot starts may be pytz datetimes or pandas Timestamps (incl. DST fold).
-        watts_by_key = {_slot_key(dt): watts for dt, watts in solar_data_dict.items()}
-        known_kwh: dict[int, float] = {}
-        for slot_idx, slot in enumerate(price_slots):
-            watts = watts_by_key.get(_slot_key(slot["start_time"]))
-            if watts is not None:
-                known_kwh[slot_idx] = watts * 0.25 / 1000.0
-
-        if len(known_kwh) < len(price_slots):
-            # Slots beyond the API horizon are estimated, never defaulted to zero.
-            filled = await _get_stored_openmeteo_pv_for_slots(price_slots, config, known_kwh)
-            if filled is None:
-                raise RuntimeError("Open-Meteo response misses slots and no estimate exists")
-            pv_kwh_forecast, daily_pv_forecast, estimated_slots = filled
-            incomplete_response = True
-        else:
-            pv_kwh_forecast = [known_kwh[i] for i in range(len(price_slots))]
-
-        if incomplete_response:
+        except Exception as exc:
             from backend.health import record_forecast_error
 
-            record_forecast_error(
-                RuntimeError("Open-Meteo forecast incomplete — using last known forecast"),
-                context={
-                    "arrays": len(kwp_list),
-                    "fallback": "last_known_openmeteo",
-                    "estimated_slots": len(estimated_slots),
-                    "total_slots": len(price_slots),
-                },
-            )
-            logger.warning(
-                "Open-Meteo response missing slots; %d of %d slots estimated",
-                len(estimated_slots),
-                len(price_slots),
-            )
-        else:
-            # REV F60 Phase 7: Clear forecast errors after successful forecast
-            from backend.health import clear_forecast_errors
-
-            clear_forecast_errors()
-
-    except Exception as exc:
-        from backend.health import record_forecast_error
-
-        stored = await _get_stored_openmeteo_pv_for_slots(price_slots, config)
-        if stored is not None:
-            pv_kwh_forecast, daily_pv_forecast, estimated_slots = stored
-            record_forecast_error(
-                RuntimeError("API unreachable — using last known forecast"),
-                context={
-                    "arrays": len(kwp_list),
-                    "fallback": "last_known_openmeteo",
-                    "estimated_slots": len(estimated_slots),
-                    "total_slots": len(price_slots),
-                },
-            )
-            logger.warning(
-                "Open-Meteo PV fetch failed; using stored last-known forecast "
-                "(%d of %d slots estimated)",
-                len(estimated_slots),
-                len(price_slots),
-            )
-        else:
-            # REV F60: Removed dangerous dummy fallback. PV forecast failure is critical.
-            # Using fake solar data would cause the planner to make incorrect decisions.
-            error = PVForecastError(
-                "Open-Meteo Solar Forecast failed - cannot generate valid PV forecast",
-                original_exception=exc,
-                solar_arrays=len(kwp_list),
-                details={
-                    "latitude": latitude,
-                    "longitude": longitude,
-                    "arrays": len(kwp_list),
-                    "total_kwp": sum(kwp_list),
-                },
-            )
-            record_forecast_error(error, context={"arrays": len(kwp_list)})
-            raise error from exc
+            stored = await _get_stored_openmeteo_pv_for_slots(price_slots, config)
+            if stored is not None:
+                pv_kwh_forecast, daily_pv_forecast, estimated_slots = stored
+                record_forecast_error(
+                    RuntimeError("API unreachable — using last known forecast"),
+                    context={
+                        "arrays": len(kwp_list),
+                        "fallback": "last_known_openmeteo",
+                        "estimated_slots": len(estimated_slots),
+                        "total_slots": len(price_slots),
+                    },
+                )
+                logger.warning(
+                    "Open-Meteo PV fetch failed; using stored last-known forecast "
+                    "(%d of %d slots estimated)",
+                    len(estimated_slots),
+                    len(price_slots),
+                )
+            else:
+                # REV F60: Removed dangerous dummy fallback. PV forecast failure is critical.
+                # Using fake solar data would cause the planner to make incorrect decisions.
+                error = PVForecastError(
+                    "Open-Meteo Solar Forecast failed - cannot generate valid PV forecast",
+                    original_exception=exc,
+                    solar_arrays=len(kwp_list),
+                    details={
+                        "latitude": latitude,
+                        "longitude": longitude,
+                        "arrays": len(kwp_list),
+                        "total_kwp": sum(kwp_list),
+                    },
+                )
+                record_forecast_error(error, context={"arrays": len(kwp_list)})
+                raise error from exc
     if price_slots:
         first_date = price_slots[0]["start_time"].astimezone(local_tz).date()
         last_value = None

@@ -230,8 +230,16 @@ def _make_checker(config: dict):
 # --- Solar health check ---
 
 
-def test_solar_warning_when_arrays_empty():
+def test_solar_no_warning_when_arrays_empty():
+    # Zero arrays is a valid zero-PV configuration.
     checker = _make_checker({"system": {"has_solar": True, "solar_arrays": []}})
+    issues = checker._validate_config_structure()
+    messages = [i.message for i in issues]
+    assert "Solar enabled but panel size not configured" not in messages
+
+
+def test_solar_warning_when_arrays_have_no_kwp():
+    checker = _make_checker({"system": {"has_solar": True, "solar_arrays": [{"kwp": 0}]}})
     issues = checker._validate_config_structure()
     messages = [i.message for i in issues]
     assert "Solar enabled but panel size not configured" in messages
@@ -250,7 +258,7 @@ def test_solar_legacy_singular_key_ignored():
     checker = _make_checker({"system": {"has_solar": True, "solar_array": {"kwp": 10.0}}})
     issues = checker._validate_config_structure()
     messages = [i.message for i in issues]
-    assert "Solar enabled but panel size not configured" in messages
+    assert "Solar enabled but panel size not configured" not in messages
 
 
 # --- Water heater health check ---
@@ -429,7 +437,9 @@ def _executor_stub(
     from types import SimpleNamespace
 
     last_run_at = (
-        None if last_run_age_s is None else datetime.now(timezone.utc) - timedelta(seconds=last_run_age_s)
+        None
+        if last_run_age_s is None
+        else datetime.now(timezone.utc) - timedelta(seconds=last_run_age_s)
     )
     return SimpleNamespace(
         _thread=SimpleNamespace(is_alive=lambda: alive),
@@ -549,7 +559,9 @@ def test_check_executor_internal_failure_logs_warning_and_returns_nothing(caplog
         patch("backend.api.routers.executor.peek_executor_instance", side_effect=RuntimeError("x")),
     ):
         assert checker.check_executor() == []
-    assert any(r.levelno == logging.WARNING and "executor health" in r.message for r in caplog.records)
+    assert any(
+        r.levelno == logging.WARNING and "executor health" in r.message for r in caplog.records
+    )
 
 
 def test_executor_health_snapshot_real_engine_shape_and_route():

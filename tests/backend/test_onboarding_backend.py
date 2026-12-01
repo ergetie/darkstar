@@ -709,3 +709,33 @@ def test_deye_soc_target_matches_helper_without_default():
         "input_number.master_soc_target", friendly_name="Master SoC target", device_class=None
     )
     assert rank_candidates([helper], rules)[0]["entity_id"] == "input_number.master_soc_target"
+
+
+async def test_pipeline_runs_with_zero_solar_arrays_and_logs_info(tmp_path, monkeypatch, caplog):
+    import logging
+    from datetime import UTC, datetime, timedelta
+
+    from planner.pipeline import PlannerPipeline
+    from tests.fault_injection.test_dst_transitions import make_inputs, planner_config
+
+    monkeypatch.chdir(tmp_path)
+    cfg = planner_config()
+    cfg["system"].update(has_solar=True, solar_arrays=[])
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    inputs = make_inputs(start, hours=6)
+    with (
+        caplog.at_level(logging.INFO, logger="darkstar.planner"),
+        patch("planner.pipeline.save_schedule_to_json", new=AsyncMock()),
+        patch("planner.pipeline._persist_ev_multi_day_state"),
+        patch("planner.pipeline.save_last_anti_legionella"),
+        patch("planner.pipeline.load_last_anti_legionella", return_value=None),
+        patch("backend.core.ev_state.read_ev_state", return_value={}),
+    ):
+        result = await PlannerPipeline(cfg).generate_schedule(
+            inputs, mode="baseline", save_to_file=False, publish_state=False, now_override=start
+        )
+    assert len(result) > 0
+    records = [r for r in caplog.records if "No solar arrays configured" in r.getMessage()]
+    assert records
+    assert all(r.levelno == logging.INFO for r in records)
+    assert not [r for r in caplog.records if "solar kwp is 0" in r.getMessage()]

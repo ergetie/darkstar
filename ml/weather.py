@@ -764,12 +764,6 @@ def calculate_physics_for_slots(
     longitude = float(loc_cfg.get("longitude", 18.1))
 
     if not solar_arrays:
-        # Fallback to legacy single array
-        legacy_array: dict[str, Any] = system_cfg.get("solar_array", {}) or {}
-        if legacy_array:
-            solar_arrays = [legacy_array]
-
-    if not solar_arrays:
         return [{**slot, "physics_kwh": None, "physics_arrays": []} for slot in slots]
 
     results: list[dict[str, Any]] = []

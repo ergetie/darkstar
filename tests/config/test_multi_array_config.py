@@ -74,12 +74,10 @@ def test_invalid_configs():
         "executor": {"enabled": False},
     }
 
-    # 0 arrays
+    # 0 arrays is a valid zero-PV configuration
     issues_0 = _validate_config_for_save(base_config)
-    assert any(
-        i["severity"] == "warning" and "no arrays configured" in i["message"] for i in issues_0
-    )
-    print("✅ 0 arrays caught (warning)")
+    assert not [i for i in issues_0 if "array" in i["message"].lower()]
+    print("✅ 0 arrays valid (zero PV)")
 
     # 7 arrays
     config_7 = base_config.copy()

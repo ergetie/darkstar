@@ -254,3 +254,26 @@ async def test_stored_baseline_in_fold_hour_matches_fold_timestamp_exactly(forec
     values, _daily, estimated = filled
     assert estimated == []
     assert values[fold_idx] == pytest.approx(0.1 * fold_idx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrays", [[], [{"kwp": 0.0}, {"kwp": -1.0}]])
+async def test_no_positive_kwp_array_yields_zero_forecast_without_api_call(arrays):
+    slots = _local_slots(8)
+    config = _config(arrays)
+    # The deprecated singular key must not resurrect a placeholder array.
+    config["system"]["solar_array"] = {"kwp": 5.0}
+    with (
+        patch("backend.core.forecasts.OpenMeteoSolarForecast") as mock_cls,
+        patch("backend.core.ha_client.get_load_profile_from_ha", return_value=[0.5] * 96),
+        patch("backend.health.record_forecast_error") as record_error,
+    ):
+        result = await _get_forecast_data_async(slots, config)
+
+    mock_cls.assert_not_called()
+    record_error.assert_not_called()
+    assert [s["pv_forecast_kwh"] for s in result["slots"]] == [0.0] * 8
+    assert [s["load_forecast_kwh"] for s in result["slots"]] == [0.5] * 8
+    assert not any(s["pv_estimated"] for s in result["slots"])
+    assert result["daily_pv_forecast"]
+    assert set(result["daily_pv_forecast"].values()) == {0.0}

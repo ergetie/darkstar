@@ -1613,18 +1613,12 @@ class PlannerPipeline:
                 )
 
         # Solar: WARNING only (doesn't break system, just zeros PV forecasts)
-        # REV F66b: Check new solar_arrays[] array, fallback to legacy solar_array
         if system_cfg.get("has_solar", True):
-            solar_arrays = system_cfg.get("solar_arrays", [])
-            if solar_arrays:
-                # New structure - sum kwp from all arrays
-                kwp = sum(float(sa.get("kwp", 0.0)) for sa in solar_arrays)
-            else:
-                # Legacy structure
-                solar_cfg = system_cfg.get("solar_array", {})
-                kwp = float(solar_cfg.get("kwp", 0.0))
-
-            if kwp <= 0:
+            solar_arrays: list[dict[str, Any]] = system_cfg.get("solar_arrays", []) or []
+            if not solar_arrays:
+                # Zero arrays is a valid zero-PV configuration.
+                logger.info("No solar arrays configured; planning with zero PV.")
+            elif sum(float(sa.get("kwp", 0.0)) for sa in solar_arrays) <= 0:
                 logger.warning(
                     "Config warning: has_solar=true but solar kwp is 0. PV forecasts will be zero."
                 )

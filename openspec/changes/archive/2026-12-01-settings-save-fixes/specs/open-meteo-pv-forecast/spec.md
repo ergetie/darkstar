@@ -16,3 +16,8 @@ An empty `system.solar_arrays` list SHALL be a valid configuration. With no arra
 - **WHEN** health, readiness and config validation run with `solar_arrays` empty
 - **THEN** none SHALL report an error or failed check for the missing arrays
 - **AND** an informational notice that no PV is configured MAY be shown
+
+#### Scenario: Arrays without positive kWp warn but do not fail
+- **WHEN** `solar_arrays` is non-empty but no array has kWp greater than zero
+- **THEN** the PV forecast SHALL be zero without calling Open-Meteo
+- **AND** health, readiness and planner config checks SHALL report a warning, not an error or failure

@@ -20,8 +20,8 @@ Two Settings bugs make saves silently not stick. Removing the last water heater,
 
 ## Impact
 
-- `backend/config_migration.py` (`template_aware_merge`/`merge_arrays`), `backend/api/routers/config.py` (save path, solar validation ~L1661).
-- `backend/core/forecasts.py` (~L530-600), `backend/health.py` (~L786), `backend/core/readiness.py` (~L238), `planner/pipeline.py` (~L1617).
+- `backend/config_migration.py` (`template_aware_merge`/`merge_arrays`), `backend/api/routers/config.py` (save path, solar validation in `_validate_config_for_save`).
+- `backend/core/forecasts.py` (`_get_forecast_data_async`), `backend/health.py` (`_validate_config_structure`), `backend/core/readiness.py` (`check_readiness`), `planner/pipeline.py` (config warnings).
 - `frontend/src/pages/settings/hooks/useSettingsForm.ts`, `SystemTab.tsx`.
 - Tests: `tests/config/test_water_heater_save_flow.py`, config migration tests, forecast tests, `frontend/src/pages/settings/__tests__/useSettingsForm.test.ts`.
 - No schema, dependency or API changes. No docs changes.

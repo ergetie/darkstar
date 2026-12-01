@@ -173,3 +173,33 @@ async def test_device_and_load_sensors_are_checked_too(config):
     load = check(result, "unit_load_balancing.loads.0.power_sensor")
     assert load["status"] == "warn"
     assert load["action"]["entity_id"] == "sensor.shed"
+
+
+@pytest.mark.asyncio
+async def test_empty_solar_arrays_is_a_valid_zero_pv_configuration(config):
+    config["system"]["solar_arrays"] = []
+    result = await readiness_with(config, [])
+    assert check(result, "pv_arrays")["status"] == "pass"
+
+
+@pytest.mark.asyncio
+async def test_solar_array_without_kwp_warns_but_stays_ready(config):
+    config["system"]["solar_arrays"] = [{"name": "A", "kwp": 0}]
+    result = await readiness_with(config, [])
+    pv = check(result, "pv_arrays")
+    assert pv["status"] == "warn"
+    assert not [c for c in result["checks"] if c["id"] == "pv_arrays" and c["status"] == "fail"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_solar_arrays_warn(config):
+    config["system"]["solar_arrays"] = [{"name": "A", "kwp": 5}, {"name": "B", "kwp": 0}]
+    result = await readiness_with(config, [])
+    assert check(result, "pv_arrays")["status"] == "warn"
+
+
+@pytest.mark.asyncio
+async def test_non_numeric_kwp_fails_readiness(config):
+    config["system"]["solar_arrays"] = [{"name": "A", "kwp": "abc"}]
+    result = await readiness_with(config, [])
+    assert check(result, "pv_arrays")["status"] == "fail"

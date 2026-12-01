@@ -62,9 +62,61 @@ async def test_explicit_mismatch_is_rejected_but_never_traps(cfg_path):
     # Escape routes: disable the heater, remove it, or turn the feature off.
     await config.save_config({"water_heaters": [{**bad, "enabled": False}]})
     await config.save_config({"water_heaters": []})
+    assert list(_saved(cfg_path)["water_heaters"]) == []
     _seed(cfg_path, [bad])
     await config.save_config({"system": {"has_water_heater": False}})
     # Fixing the pair also saves.
     _seed(cfg_path, [bad])
     await config.save_config({"water_heaters": [{**bad, "control_type": "switch"}]})
     assert _saved(cfg_path)["water_heaters"][0]["control_type"] == "switch"
+
+
+def _remove_key(path, dotted):
+    yaml = YAML()
+    data = yaml.load(path.read_text())
+    parent = data
+    *parents, leaf = dotted.split(".")
+    for part in parents:
+        parent = parent[part]
+    del parent[leaf]
+    with path.open("w") as handle:
+        yaml.dump(data, handle)
+
+
+def _lookup(data, dotted):
+    for part in dotted.split("."):
+        data = data[part]
+    return data
+
+
+@pytest.mark.asyncio
+async def test_removing_last_water_heater_persists_empty_list(cfg_path):
+    _seed(cfg_path, [{**HEATER, "target_entity": "switch.vvb"}])
+    await config.save_config({"water_heaters": []})
+    assert list(_saved(cfg_path)["water_heaters"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dotted", "patch"),
+    [
+        ("water_heaters", {"water_heaters": []}),
+        ("ev_chargers", {"ev_chargers": []}),
+        ("system.solar_arrays", {"system": {"solar_arrays": []}}),
+    ],
+)
+async def test_empty_equipment_list_replaces_default_on_save(cfg_path, dotted, patch):
+    assert len(_lookup(_saved(cfg_path), dotted)) > 0, "template must ship default rows"
+    await config.save_config(patch)
+    assert list(_lookup(_saved(cfg_path), dotted)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dotted", ["water_heaters", "ev_chargers", "system.solar_arrays"])
+async def test_missing_equipment_key_keeps_default_on_save(cfg_path, dotted):
+    defaults = _lookup(_saved(cfg_path), dotted)
+    expected = len(defaults)
+    assert expected > 0
+    _remove_key(cfg_path, dotted)
+    await config.save_config({"battery": {"capacity_kwh": 12.0}})
+    assert len(_lookup(_saved(cfg_path), dotted)) == expected

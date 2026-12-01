@@ -1658,15 +1658,6 @@ def _validate_config_for_save(
                     "guidance": "Check your config.yaml structure.",
                 }
             )
-        elif not solar_arrays:
-            issues.append(
-                {
-                    "severity": "warning",
-                    "message": "Solar enabled but no arrays configured",
-                    "guidance": "Add at least one array to system.solar_arrays, "
-                    "or set system.has_solar to false.",
-                }
-            )
         elif len(solar_arrays) > 6:
             issues.append(
                 {

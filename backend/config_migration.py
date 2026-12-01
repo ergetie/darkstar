@@ -1260,10 +1260,12 @@ def template_aware_merge(default_cfg: dict[str, Any], user_cfg: dict[str, Any]) 
 
         Strategy: Use user entries as base, merge in default fields for matched entries.
         - If user has entries: use user entries, but fill missing fields from defaults
-        - If user has no entries: keep default entries
+        - If user has an explicit empty list: replace defaults with an empty list
+          (an absent key never reaches here, so the template default is kept)
         """
         if not source_arr:
-            # User has no entries, keep defaults
+            # Explicit empty list is deliberate (e.g. last row removed): drop defaults
+            target_arr.clear()
             return
 
         if not target_arr:

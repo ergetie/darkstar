@@ -787,9 +787,11 @@ class HealthChecker:
 
         # Solar misconfiguration = warning (PV forecasts will be zero)
         if system_cfg.get("has_solar", True):
-            solar_arrays = system_cfg.get("solar_arrays", [])
+            solar_arrays: list[dict[str, Any]] = system_cfg.get("solar_arrays", []) or []
             has_kwp = any(float(a.get("kwp", 0) or 0) > 0 for a in solar_arrays)
-            if not has_kwp:
+            # An empty list is a valid zero-PV configuration; only arrays that exist
+            # but have no positive kWp look like a misconfiguration.
+            if solar_arrays and not has_kwp:
                 issues.append(
                     HealthIssue(
                         category="config",

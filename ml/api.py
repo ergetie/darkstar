@@ -78,12 +78,6 @@ async def get_forecast_slots(
     loc_cfg: dict[str, Any] = system_cfg.get("location", {}) or {}
     solar_arrays: list[dict[str, Any]] = system_cfg.get("solar_arrays", [])  # type: ignore[assignment]
 
-    # Fallback to legacy single array
-    if not solar_arrays:
-        legacy_array: dict[str, Any] = system_cfg.get("solar_array", {}) or {}
-        if legacy_array:
-            solar_arrays = [legacy_array]
-
     latitude = float(loc_cfg.get("latitude", 59.3) or 59.3)
     longitude = float(loc_cfg.get("longitude", 18.1) or 18.1)
 

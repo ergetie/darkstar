@@ -431,4 +431,119 @@ describe('useSettingsForm Hook', () => {
             expect(getPendingHeaterErrors()['water_heaters.0.control_type']).toBe(message)
         })
     })
+
+    describe('inverter profile switch', () => {
+        const profileField: BaseField = {
+            key: 'system.inverter_profile',
+            label: 'Inverter Profile',
+            path: ['system', 'inverter_profile'],
+            type: 'select',
+        }
+        const entity = (description: string, required: boolean) => ({
+            default_entity: null,
+            domain: 'select',
+            category: 'system' as const,
+            description,
+            required,
+        })
+        const profile = (name: string, entities: Record<string, ReturnType<typeof entity>>) => ({
+            name,
+            description: name,
+            supported_brands: [],
+            version: '1',
+            schema_version: 2,
+            entities,
+            modes: {},
+            behavior: {},
+        })
+        const profiles = [
+            profile('deye', { work_mode: entity('Work mode', false) }),
+            profile('sungrow', {
+                work_mode: entity('Work mode', false),
+                forced_charge_discharge_cmd: entity('Forced charge/discharge command', true),
+            }),
+        ] as unknown as import('../types').InverterProfile[]
+        const profileFields = [profileField, ...mockFields]
+
+        beforeEach(() => {
+            vi.mocked(Api.config).mockResolvedValue({
+                system: { inverter_profile: 'deye' },
+                test: { field: 10 },
+                battery: { min_soc_percent: 10, max_soc_percent: 90 },
+                executor: { inverter: { work_mode: 'select.mode' } },
+            })
+            vi.mocked(Api.configSave).mockResolvedValue({ status: 'success' })
+        })
+
+        it('derives the new profile fields from the form and saves both in one patch', async () => {
+            const { result } = renderHook(() => useSettingsForm(profileFields, profiles))
+            await waitFor(() => expect(result.current.loading).toBe(false))
+            await waitFor(() => expect(result.current.form['executor.inverter.work_mode']).toBe('select.mode'))
+            expect(
+                result.current.fields.some(
+                    (f) => f.key === 'executor.inverter.custom_entities.forced_charge_discharge_cmd',
+                ),
+            ).toBe(false)
+
+            act(() => result.current.handleChange('system.inverter_profile', 'sungrow'))
+            expect(
+                result.current.fields.some(
+                    (f) => f.key === 'executor.inverter.custom_entities.forced_charge_discharge_cmd',
+                ),
+            ).toBe(true)
+            act(() =>
+                result.current.handleChange(
+                    'executor.inverter.custom_entities.forced_charge_discharge_cmd',
+                    'select.cmd',
+                ),
+            )
+            await act(async () => expect(await result.current.save()).toBe(true))
+            expect(Api.configSave).toHaveBeenCalledTimes(1)
+            expect(Api.configSave).toHaveBeenCalledWith({
+                system: { inverter_profile: 'sungrow' },
+                executor: { inverter: { custom_entities: { forced_charge_discharge_cmd: 'select.cmd' } } },
+            })
+        })
+
+        it('keeps dirty edits when the profile is switched', async () => {
+            const { result } = renderHook(() => useSettingsForm(profileFields, profiles))
+            await waitFor(() => expect(result.current.form['executor.inverter.work_mode']).toBe('select.mode'))
+            act(() => result.current.handleChange('test.field', '42'))
+            act(() => result.current.handleChange('executor.inverter.work_mode', 'select.edited'))
+            act(() => result.current.handleChange('system.inverter_profile', 'sungrow'))
+
+            expect(result.current.form['test.field']).toBe('42')
+            expect(result.current.form['executor.inverter.work_mode']).toBe('select.edited')
+            expect(result.current.form['executor.inverter.custom_entities.forced_charge_discharge_cmd']).toBe('')
+            act(() =>
+                result.current.handleChange(
+                    'executor.inverter.custom_entities.forced_charge_discharge_cmd',
+                    'select.cmd',
+                ),
+            )
+            await act(async () => expect(await result.current.save()).toBe(true))
+            expect(Api.configSave).toHaveBeenCalledWith({
+                system: { inverter_profile: 'sungrow' },
+                test: { field: 42 },
+                executor: {
+                    inverter: {
+                        work_mode: 'select.edited',
+                        custom_entities: { forced_charge_discharge_cmd: 'select.cmd' },
+                    },
+                },
+            })
+        })
+
+        it('flags an empty required entity of the newly selected profile', async () => {
+            const { result } = renderHook(() => useSettingsForm(profileFields, profiles))
+            await waitFor(() => expect(result.current.form['executor.inverter.work_mode']).toBe('select.mode'))
+            act(() => result.current.handleChange('system.inverter_profile', 'sungrow'))
+            await act(async () => {
+                await result.current.save()
+            })
+            expect(result.current.fieldErrors['executor.inverter.custom_entities.forced_charge_discharge_cmd']).toBe(
+                'Required',
+            )
+        })
+    })
 })

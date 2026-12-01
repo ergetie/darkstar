@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Api, ApiError, ConfigResponse, type ConfigSaveError, type SensorUnit } from '../../../lib/api'
 import {
     applyConfigPatch,
@@ -79,6 +79,11 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
     // null = untouched; otherwise the full sensor_unit_overrides map chosen in this form.
     const [overrideDraft, setOverrideDraft] = useState<Record<string, SensorUnit> | null>(null)
 
+    // The profile selected in the form drives the profile-specific entity fields, so a freshly
+    // switched profile is validated and saved in the same patch. Falls back to the saved profile.
+    const formProfileName = form['system.inverter_profile']
+    const profileName = formProfileName ?? config?.system?.inverter_profile
+
     // Compute dynamic field list including profile-specific entity fields.
     // Iterates the v2 flat entity registry (dict of EntityDefinition objects)
     // and injects fields grouped under 'Inverter Profile Entities' subsection.
@@ -87,8 +92,6 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
             return baseFields
         }
 
-        // Get profile name from config
-        const profileName = config.system?.inverter_profile
         const selectedProfile = profiles.find((p) => p.name === profileName)
 
         if (!selectedProfile || !selectedProfile.entities) {
@@ -123,7 +126,7 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
         dynamicFields.push(...profileFields)
 
         return dynamicFields
-    }, [config, profiles, baseFields])
+    }, [config, profiles, baseFields, profileName])
 
     const savedOverrides = useMemo(() => readUnitOverrides(config), [config])
     const overrides = overrideDraft ?? savedOverrides
@@ -191,13 +194,26 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
         reloadEntities()
     }, [reload, reloadEntities])
 
-    // Rebuild form state when fields change (for dynamic profile fields)
+    // Config the form was last fully built from. A new config (load, reload after save) rebuilds the
+    // whole form; a fields-only change (profile switch, late profile list) only adds the new keys so
+    // in-progress edits survive.
+    const builtFromConfig = useRef<ConfigResponse | null>(null)
     useEffect(() => {
         if (config && fields.length > 0) {
+            const fromConfig = buildFormState(config as unknown as Record<string, unknown>, fields)
+            if (builtFromConfig.current !== config) {
+                builtFromConfig.current = config
+                setForm(fromConfig)
+                setOverrideDraft(null)
+                setFieldErrors({})
+            } else {
+                setForm((prev) => {
+                    const added = Object.keys(fromConfig).filter((key) => !(key in prev))
+                    if (added.length === 0) return prev
+                    return { ...Object.fromEntries(added.map((key) => [key, fromConfig[key]])), ...prev }
+                })
+            }
             // eslint-disable-next-line react-hooks/set-state-in-effect -- guards against wiping in-progress edits on rebuild; render-derivation would lose them
-            setForm(buildFormState(config as unknown as Record<string, unknown>, fields))
-            setOverrideDraft(null)
-            setFieldErrors({})
             setFormInitialized(true)
         }
     }, [fields, config])

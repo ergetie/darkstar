@@ -1989,3 +1989,109 @@ class TestWaterHeaterLoadPhasesMigration:
 
         assert _migrate_water_heater_load_phases({})[1] is False
         assert _migrate_water_heater_load_phases({"load_balancing": {"loads": None}})[1] is False
+
+
+class TestEmptyEquipmentListsSurviveMigration:
+    """settings-save-fixes: explicit [] replaces template rows, missing keeps them."""
+
+    @staticmethod
+    def _template():
+        return {
+            "system": {"solar_arrays": [{"name": "Default", "kwp": 5.0, "tilt": 30}]},
+            "water_heaters": [{"id": "default_tank", "name": "Tank", "power_kw": 3.0}],
+            "ev_chargers": [{"id": "default_ev", "name": "EV", "type": "binary"}],
+        }
+
+    @pytest.mark.parametrize("dotted", ["water_heaters", "ev_chargers", "system.solar_arrays"])
+    def test_empty_list_replaces_default_and_missing_keeps_it(self, dotted):
+        from backend.config_migration import template_aware_merge
+
+        parts = dotted.split(".")
+
+        def lookup(cfg):
+            for part in parts:
+                cfg = cfg[part]
+            return cfg
+
+        merged = self._template()
+        user = {"system": {}}
+        if len(parts) == 1:
+            user[parts[0]] = []
+        else:
+            user["system"][parts[1]] = []
+        template_aware_merge(merged, user)
+        assert lookup(merged) == []
+
+        kept = self._template()
+        template_aware_merge(kept, {"system": {"has_solar": True}})
+        assert len(lookup(kept)) == 1
+
+    def test_non_empty_list_still_merges_by_unique_key(self):
+        from backend.config_migration import template_aware_merge
+
+        merged = self._template()
+        template_aware_merge(
+            merged,
+            {"water_heaters": [{"id": "default_tank", "power_kw": 4.5}, {"id": "other"}]},
+        )
+        assert merged["water_heaters"] == [
+            {"id": "default_tank", "name": "Tank", "power_kw": 4.5},
+            {"id": "other"},
+        ]
+
+    def test_critical_check_accepts_deliberate_empty_solar_arrays(self):
+        from backend.config_migration import (
+            _extract_critical_values,
+            _validate_critical_values_preserved,
+            template_aware_merge,
+        )
+
+        user = {"system": {"solar_arrays": []}}
+        merged = self._template()
+        before = _extract_critical_values(user)
+        template_aware_merge(merged, user)
+        assert _validate_critical_values_preserved(before, _extract_critical_values(merged))
+
+    @pytest.mark.asyncio
+    async def test_migrate_config_keeps_empty_lists(self, tmp_path, monkeypatch):
+        from ruamel.yaml import YAML
+
+        import backend.config_migration as cm
+
+        yaml_loader = YAML()
+        config_file = tmp_path / "config.yaml"
+        default_file = tmp_path / "config.default.yaml"
+        base = {
+            "config_version": 2,
+            "system": {"system_id": "test", "inverter_profile": "test", "has_solar": True},
+            "battery": {"min_soc_percent": 20},
+            "executor": {},
+            "input_sensors": {},
+        }
+        template = {**base, **self._template()}
+        template["system"] = {**base["system"], **self._template()["system"]}
+        user = {
+            **base,
+            "system": {**base["system"], "solar_arrays": []},
+            "water_heaters": [],
+            "ev_chargers": [],
+        }
+        with config_file.open("w") as f:
+            yaml_loader.dump(user, f)
+        with default_file.open("w") as f:
+            yaml_loader.dump(template, f)
+
+        monkeypatch.setattr(
+            cm,
+            "Path",
+            lambda p: tmp_path / p if p in ["config.yaml", "config.default.yaml"] else Path(p),
+        )
+        written: list = []
+        monkeypatch.setattr(cm, "_write_config", lambda _p, cfg, *a, **k: written.append(cfg))
+
+        await cm.migrate_config(strict_validation=False)
+
+        for cfg in written:
+            assert list(cfg["water_heaters"]) == []
+            assert list(cfg["ev_chargers"]) == []
+            assert list(cfg["system"]["solar_arrays"]) == []

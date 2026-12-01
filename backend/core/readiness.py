@@ -237,18 +237,29 @@ async def check_readiness(config: dict[str, Any]) -> dict[str, Any]:
 
     solar = system.get("has_solar", True)
     if solar:
+        arrays: list[dict[str, Any]] = system.get("solar_arrays", []) or []
         try:
-            arrays = system.get("solar_arrays", []) or [system.get("solar_array", {})]
-            valid = bool(arrays) and all(
-                math.isfinite(float(a.get("kwp", 0))) and float(a.get("kwp", 0)) > 0 for a in arrays
-            )
+            kwps = [float(a.get("kwp", 0)) for a in arrays]
         except (ValueError, TypeError):
-            valid = False
+            pv_status, pv_message = "fail", "Set a numeric kWp for each PV array."
+        else:
+            positive = [k for k in kwps if math.isfinite(k) and k > 0]
+            if not kwps:
+                # No arrays is a valid zero-PV configuration.
+                pv_status, pv_message = "pass", "No PV arrays configured; PV forecast is zero."
+            elif len(positive) == len(kwps):
+                pv_status, pv_message = "pass", "PV arrays have positive kWp."
+            elif positive:
+                pv_status = "warn"
+                pv_message = "Some PV arrays have no positive kWp and are ignored."
+            else:
+                pv_status = "warn"
+                pv_message = "No PV array has positive kWp; PV forecast is zero."
         add(
             "pv_arrays",
             "solar",
-            "pass" if valid else "fail",
-            "PV arrays have positive kWp." if valid else "Set positive kWp for each PV array.",
+            pv_status,
+            pv_message,
             "system.solar_arrays",
         )
         location = system.get("location", {})

@@ -28,9 +28,6 @@ def _num(value: Any, default: float) -> float:
 def _valid_arrays(config: dict[str, Any]) -> list[dict[str, float]]:
     system_cfg: dict[str, Any] = config.get("system", {}) or {}
     arrays: list[Any] = system_cfg.get("solar_arrays", []) or []
-    if not arrays:
-        legacy_array: dict[str, Any] = system_cfg.get("solar_array", {}) or {}
-        arrays = [legacy_array] if legacy_array else []
 
     valid: list[dict[str, float]] = []
     for array in arrays:

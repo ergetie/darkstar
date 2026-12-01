@@ -378,8 +378,8 @@ class TestCalculatePhysicsForSlots:
         # Should return None when radiation is missing
         assert results[0]["physics_kwh"] is None or results[0]["physics_kwh"] == 0.0
 
-    def test_physics_for_slots_legacy_array(self):
-        """Test calculating physics with legacy single array config."""
+    def test_physics_for_slots_ignores_removed_legacy_array(self):
+        """The removed singular solar_array key no longer yields a physics estimate."""
         tz = pytz.timezone("Europe/Stockholm")
         dt = tz.localize(datetime(2024, 6, 21, 12, 0, 0))
 
@@ -397,8 +397,7 @@ class TestCalculatePhysicsForSlots:
         results = calculate_physics_for_slots(slots, config)
 
         assert len(results) == 1
-        assert results[0]["physics_kwh"] is not None
-        assert results[0]["physics_kwh"] > 0
+        assert results[0]["physics_kwh"] is None
 
 
 class TestPanelOrientationZero:

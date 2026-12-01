@@ -39,9 +39,6 @@ RULES = ("no_baseline", "dropout", "spike", "night_production", "curtailed")
 def total_solar_kwp(config: dict[str, Any]) -> float:
     system_cfg: dict[str, Any] = config.get("system", {}) or {}
     arrays: list[Any] = system_cfg.get("solar_arrays", []) or []
-    if not arrays:
-        legacy_array: dict[str, Any] = system_cfg.get("solar_array", {}) or {}
-        arrays = [legacy_array] if legacy_array else []
     return sum(
         float(cast("dict[str, Any]", array).get("kwp", 0.0) or 0.0)
         for array in arrays
