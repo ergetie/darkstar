@@ -42,6 +42,25 @@ _POWER_PATH_KEYS: dict[str, str] = {
 }
 
 
+class _HAAuthRejected(Exception):
+    """Home Assistant answered the websocket auth message with something other than auth_ok."""
+
+    def __init__(self, reply: dict[str, Any]):
+        super().__init__(reply.get("type"))
+        self.reply = reply
+
+
+# Reconnect backoff: the first retry waits 5 s and each further failure doubles
+# the wait. The cap depends on the latest failure: a rejected authentication is
+# retried rarely so a bad token stays well below Home Assistant's failed-login
+# IP ban threshold, while a network error (HA restarting) recovers quickly.
+_RETRY_INITIAL_SECONDS = 5
+_RETRY_CAP_NETWORK_SECONDS = 60
+_RETRY_CAP_AUTH_SECONDS = 300
+# Longest single sleep while waiting to retry, so stop() is honoured promptly.
+_STOP_POLL_SECONDS = 5
+
+
 class HAWebSocketClient:
     @staticmethod
     def _power_to_kw(
@@ -67,6 +86,9 @@ class HAWebSocketClient:
         ] = {}  # Must init before _get_monitored_entities (F64 writes ev_chargers here)
         self.monitored_entities = self._get_monitored_entities()
         self.running = False
+        self.connected = False
+        self.last_auth_error: dict[str, Any] | None = None
+        self._thread: threading.Thread | None = None
         self.background_tasks: set[asyncio.Task[Any]] = set()
 
         # Runtime Statistics (Production Observability)
@@ -89,6 +111,18 @@ class HAWebSocketClient:
         else:
             logger.debug(f"HA WebSocket URL: {self.url}")
 
+    def _log_config_state(
+        self, signature: tuple[str, str | None], level: int, message: str
+    ) -> None:
+        """Log at ``level`` when the loaded URL/token changed, else at DEBUG.
+
+        connect() reloads the config before every attempt, so an unchanged
+        result must not repeat itself in the log during a long outage.
+        """
+        changed = signature != getattr(self, "_config_signature", None)
+        self._config_signature = signature
+        logger.log(level if changed else logging.DEBUG, message)
+
     def _load_config(self):
         """Load HA connection parameters from secrets.yaml."""
         try:
@@ -96,7 +130,11 @@ class HAWebSocketClient:
             base_url = self.config.get("url", "")
 
             if not base_url:
-                logger.error("No HA URL found in secrets.yaml - WebSocket cannot connect")
+                self._log_config_state(
+                    ("", None),
+                    logging.ERROR,
+                    "No HA URL found in secrets.yaml - WebSocket cannot connect",
+                )
                 self.url = "/api/websocket"  # Invalid URL to prevent connection
                 self.token = None
                 return
@@ -106,12 +144,21 @@ class HAWebSocketClient:
             self.url = websocket_url(base_url)
 
             self.token = self.config.get("token")
+            signature = (base_url, self.token)
 
             if not self.token:
-                logger.error("No HA token found in secrets.yaml - WebSocket cannot authenticate")
+                self._log_config_state(
+                    signature,
+                    logging.ERROR,
+                    "No HA token found in secrets.yaml - WebSocket cannot authenticate",
+                )
             else:
                 # Log token length for verification without exposing the actual token
-                logger.info(f"✅ HA config loaded: URL={base_url}, token_len={len(self.token)}")
+                self._log_config_state(
+                    signature,
+                    logging.INFO,
+                    f"✅ HA config loaded: URL={base_url}, token_len={len(self.token)}",
+                )
 
         except Exception as e:
             logger.error(f"Failed to load HA configuration: {e}", exc_info=True)
@@ -245,8 +292,36 @@ class HAWebSocketClient:
             logger.error(f"Failed to load monitored entities: {e}", exc_info=True)
             return {}
 
+    async def _interruptible_sleep(self, seconds: float) -> None:
+        """Sleep up to ``seconds`` but return soon after ``stop()`` is called."""
+        remaining = float(seconds)
+        while remaining > 0 and self.running:
+            step = min(remaining, _STOP_POLL_SECONDS)
+            await asyncio.sleep(step)
+            remaining -= step
+
+    def _record_auth_rejection(self, auth_result: dict[str, Any]) -> None:
+        """Remember the latest auth failure (reply type/message only, never the token)."""
+        first_of_streak = self.last_auth_error is None
+        self.last_auth_error = {
+            "type": str(auth_result.get("type")),
+            "message": str(auth_result.get("message", ""))[:200],
+            "at": datetime.now(UTC).isoformat(),
+        }
+        log = logger.error if first_of_streak else logger.warning
+        log(
+            "HA WebSocket authentication rejected (type=%s, message=%s) - will retry",
+            self.last_auth_error["type"],
+            self.last_auth_error["message"],
+        )
+
     async def connect(self):
+        retry_delay = _RETRY_INITIAL_SECONDS
         while self.running:
+            # Credentials are re-read on every attempt so a corrected token or a
+            # refreshed Supervisor token is used without a restart.
+            self._load_config()
+            retry_cap = _RETRY_CAP_NETWORK_SECONDS
             try:
                 # Increase max_size to 10MB to handle large HA get_states responses (Rev U3)
                 async with websockets.connect(self.url, max_size=10485760) as ws:
@@ -260,10 +335,12 @@ class HAWebSocketClient:
                     auth_result = json.loads(auth_response)
 
                     if auth_result.get("type") != "auth_ok":
-                        logger.error(f"HA Auth failed: {auth_result}")
-                        return
+                        raise _HAAuthRejected(auth_result)
 
                     logger.info("HA Authenticated")
+                    self.connected = True
+                    self.last_auth_error = None
+                    retry_delay = _RETRY_INITIAL_SECONDS
 
                     # Subscribe to state_changed
                     sub_id = self.id_counter
@@ -362,9 +439,19 @@ class HAWebSocketClient:
                             if entity_id in self.monitored_entities:
                                 self._handle_state_change(entity_id, new_state)
 
+            except _HAAuthRejected as e:
+                retry_cap = _RETRY_CAP_AUTH_SECONDS
+                self._record_auth_rejection(e.reply)
             except Exception as e:
                 logger.error(f"HA WebSocket error: {describe_exception(e)}")
-                await asyncio.sleep(5)
+            finally:
+                if self.connected:
+                    self.connected = False
+                    self.stats["disconnected_at"] = datetime.now(UTC).isoformat()
+
+            if self.running:
+                await self._interruptible_sleep(min(retry_delay, retry_cap))
+                retry_delay = min(retry_delay * 2, _RETRY_CAP_AUTH_SECONDS)
 
     def _sync_ev_schedules_on_startup(self, results: list[dict[str, Any]]) -> None:
         """Reconnect sync between HA and the state file for EV goals: HA wins.
@@ -1022,7 +1109,27 @@ class HAWebSocketClient:
         self.running = False
         logger.info("HA WebSocket client stop requested")
 
+    @property
+    def thread_alive(self) -> bool:
+        """True while the listener thread exists and has not exited."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def ensure_running(self) -> bool:
+        """Restart the listener thread if it died while the client was not stopped.
+
+        Returns True when a new thread was started. A live listener is never
+        duplicated and a client that was stopped on purpose stays stopped.
+        """
+        if not self.running or self.thread_alive:
+            return False
+        logger.warning("HA WebSocket listener thread is not alive - restarting")
+        self.start()
+        return True
+
     def start(self):
+        if self.thread_alive:
+            self.running = True
+            return
         self.running = True
 
         def _run_ws():
@@ -1033,7 +1140,8 @@ class HAWebSocketClient:
                 logger.error(f"HA WebSocket thread crashed: {e}", exc_info=True)
 
         logger.info(f"🔗 Connecting to HA WebSocket: {self.url}")
-        threading.Thread(target=_run_ws, daemon=True, name="HA-WebSocket").start()
+        self._thread = threading.Thread(target=_run_ws, daemon=True, name="HA-WebSocket")
+        self._thread.start()
 
     def reload_monitored_entities(self) -> set[str]:
         """Reload the monitored entities mapping from config.yaml and HA params from secrets.yaml.
@@ -1048,6 +1156,7 @@ class HAWebSocketClient:
         previous = set(self.monitored_entities)
         self._load_config()
         self.monitored_entities = self._get_monitored_entities()
+        self.ensure_running()
         added = set(self.monitored_entities) - previous
         if added:
             logger.info("Now monitoring %d newly configured HA entities", len(added))
@@ -1179,6 +1288,8 @@ def start_ha_socket_client():
             logger.info("✅ HA WebSocket client initialized")
         except Exception as e:
             logger.error(f"Failed to start HA WebSocket client: {e}", exc_info=True)
+    else:
+        _ha_client.ensure_running()
 
 
 def reload_ha_socket_client() -> set[str]:
@@ -1217,9 +1328,19 @@ def get_ha_socket_status() -> dict[str, Any]:
     if _ha_client is None:
         return {"status": "not_started", "monitored_entities": {}}
 
+    if not _ha_client.running:
+        status = "stopped"
+    elif _ha_client.thread_alive:
+        status = "running"
+    else:
+        status = "dead"
+
     # Return full stats for debugging without logs
     return {
-        "status": "running" if _ha_client.running else "stopped",
+        "status": status,
+        "connected": _ha_client.connected,
+        "thread_alive": _ha_client.thread_alive,
+        "last_auth_error": _ha_client.last_auth_error,
         "url": _ha_client.url,
         "monitored_entities": _ha_client.monitored_entities,
         "stats": _ha_client.stats,

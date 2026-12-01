@@ -364,6 +364,9 @@ class HealthChecker:
         # Check recorder health (REV // Complete Cost Reality Fix)
         issues.extend(self.check_recorder())
 
+        # Check the live-update websocket listener (fail-open, warning only)
+        issues.extend(self.check_ha_socket())
+
         # Check forecast health (REV F60)
         issues.extend(self.check_forecast())
 
@@ -1299,6 +1302,44 @@ class HealthChecker:
                     )
         except Exception as e:
             logger.debug("Could not check recorder health: %s", e)
+
+        return issues
+
+    def check_ha_socket(self) -> list[HealthIssue]:
+        """Warn when the HA websocket listener is dead or failing authentication.
+
+        Planner and executor use REST, so this is never critical. Silent when the
+        client was never started.
+        """
+        issues: list[HealthIssue] = []
+        try:
+            from backend.ha_socket import get_ha_socket_status
+
+            status = get_ha_socket_status()
+            auth_error = status.get("last_auth_error")
+            if status.get("status") == "dead":
+                issues.append(
+                    HealthIssue(
+                        category="ha_socket",
+                        severity="warning",
+                        message="Live updates from Home Assistant are unavailable: the listener has stopped",
+                        guidance="Save the configuration to restart the listener, or restart Darkstar. Check server logs for the cause.",
+                        code="HA_SOCKET_DEAD",
+                    )
+                )
+            elif status.get("status") == "running" and auth_error:
+                issues.append(
+                    HealthIssue(
+                        category="ha_socket",
+                        severity="warning",
+                        message="Live updates from Home Assistant are unavailable: authentication was rejected",
+                        guidance="Check the Home Assistant long-lived access token in secrets.yaml. Darkstar retries automatically and picks up a corrected token.",
+                        code="HA_SOCKET_AUTH_FAILED",
+                        details={"last_auth_error": auth_error},
+                    )
+                )
+        except Exception as e:
+            logger.debug("Could not check HA websocket health: %s", e)
 
         return issues
 

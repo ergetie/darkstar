@@ -590,3 +590,37 @@ def test_check_monitors_surfaces_inverter_mode_revert_with_entities():
         "first_detected_at": monitors.state.episodes["inverter_mode_revert"].first_detected_at,
         "entities": entities,
     }
+
+
+def _socket_issues(status: dict):
+    from backend.health import HealthChecker
+
+    with patch("backend.ha_socket.get_ha_socket_status", return_value=status):
+        return HealthChecker().check_ha_socket()
+
+
+def test_check_ha_socket_auth_failure_is_warning():
+    issues = _socket_issues(
+        {"status": "running", "last_auth_error": {"type": "auth_invalid", "message": "x"}}
+    )
+    assert len(issues) == 1
+    assert issues[0].category == "ha_socket"
+    assert issues[0].severity == "warning"
+    assert "token" in issues[0].guidance.lower()
+
+
+def test_check_ha_socket_dead_is_warning():
+    issues = _socket_issues({"status": "dead", "last_auth_error": None})
+    assert [(i.category, i.severity) for i in issues] == [("ha_socket", "warning")]
+
+
+def test_check_ha_socket_healthy_and_not_started_are_silent():
+    assert _socket_issues({"status": "running", "connected": True, "last_auth_error": None}) == []
+    assert _socket_issues({"status": "not_started", "monitored_entities": {}}) == []
+
+
+def test_check_ha_socket_fails_open():
+    from backend.health import HealthChecker
+
+    with patch("backend.ha_socket.get_ha_socket_status", side_effect=RuntimeError("boom")):
+        assert HealthChecker().check_ha_socket() == []
