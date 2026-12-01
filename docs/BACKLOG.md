@@ -43,51 +43,9 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🐛 Fixes
 
-#### [Backend] HA Live Updates Die After Auth Failure
-
-**Goal:** Live HA updates recover after a non-`auth_ok` reply (bad/expired token, HA still booting), and status reports the truth.
-
-**Notes:** `ha_socket.py` `connect()` does `return` on non-`auth_ok` (~L262) instead of retrying, so the thread ends; `_ha_client` stays set with `running=True`, `start_ha_socket_client()` won't recreate it and `get_ha_socket_status()` still says "running". Config save only reloads the entity mapping. Live updates stay dead until a full restart, even after fixing the token. Fix: retry with backoff instead of returning, report thread liveness in status/health, add a regression test for the auth-failure path. Found in user-journey review 2026-11-29.
-
-#### [Config] Clearing The Last Equipment Row Does Not Stick
-
-**Goal:** Removing all water heaters, EV chargers or solar arrays in Settings saves an empty list instead of restoring template rows.
-
-**Notes:** `merge_arrays` in `config_migration.py` (~L1256) returns early on an empty source array ("keep defaults"), so the save path (`config.py` deep_update → `template_aware_merge`) restores `main_tank` (enabled) and `ev_charger_1` (disabled). Reproduced in memory. Affects `water_heaters`, `ev_chargers`, `solar_arrays`. Fix: an explicit empty list replaces the default; a missing key keeps it. Decide whether an empty `solar_arrays` is valid. Also used by startup migration — cover both paths. `tests/config/test_water_heater_save_flow.py:64` saves `[]` but asserts nothing; add regressions for all three arrays.
-
-#### [UI] Profile Switch Drops Unsaved Custom Entity Fields
-
-**Goal:** Switching inverter profile in Settings and filling its profile-specific entities saves in one go.
-
-**Notes:** `useSettingsForm.ts` builds `fields` from the saved `config.system.inverter_profile`, while `SystemTab.tsx` renders from the unsaved form selection. `buildPatch` and validation only iterate `fields`, so keys that exist only in the new profile (e.g. Sungrow `forced_charge_discharge_cmd`) render but are not saved; user must save twice. Fix: derive `fields` from the form's profile value (fallback to config) without resetting dirty edits; add a frontend regression test.
-
-#### [Add-on] Startup Logs Config Migration Success After Failure
-
-**Goal:** Add-on startup reports the real config migration outcome.
-
-**Notes:** `backend/addon_bootstrap.py` `_run_migration` logs "Config migration completed" after any non-raising call, but `_migrate_config` returns early (only logging) on missing/invalid YAML or failed structure validation, and `_write_config` bool results are ignored. Config is left untouched (no data loss), but logs mislead. Fix: return a status from `_migrate_config`/`migrate_config`, log failure clearly, keep startup running (no crash loop). Add tests for malformed YAML and failed write.
-
-#### [Executor] Pause Ignores Duration And Reports Wrong End Time
-
-**Goal:** Pause API behavior and response match what it actually does.
-
-**Notes:** `executor.py` router accepts `duration_minutes` but `engine.pause()` never stores it; the only timer is `pause_reminder_minutes` (default 30). Response returns `paused_until = paused_at` (start time). `pause()` docstring claims reminder fires "after the configured duration". Fix: either drop the unused parameter and return correct fields, or honor it consistently; fix docstring. Decide which before change.
-
-#### [Backend] EV Debug Log Leaks Unrelated HA Entities
-
-**Goal:** The log only contains HA entities Darkstar actually uses.
-
-**Notes:** `backend/ha_socket.py:362-366` (leftover F50 diagnostic) logs every `state_changed` event whose entity id contains the substring "ev", from the full unfiltered HA event stream. "device" contains "ev", so every `device_tracker.*` (names, presence, network devices) lands in `darkstar.log` at debug level and in the diagnostics bundle, with `monitored=False`. Reported in GitHub #6 (2026-11-30). Fix: remove the line or limit it to configured EV entities (`self.monitored_entities`). Add a test that an unmonitored entity's state change is not logged.
-
 ---
 
 ## 🔧 Improvements
-
-#### [Diagnostics] Round Coordinates In Bundled Config Versions
-
-**Goal:** The diagnostics bundle never contains exact coordinates.
-
-**Notes:** `config.yaml` in the bundle rounds latitude/longitude to 1 decimal (`redact_config`, `full=True`), but the DB snapshot's `config_versions.yaml_blob` only gets the secret-key rule (`mask_config_versions` → `_mask_blob`, `full=False`, `backend/core/redaction.py:265-274`), so exact coordinates remain. This was an accepted trade-off in the 2026-11-20 diagnostics-redaction design (D6); now revisited after GitHub #6. Fix: also round coordinate keys in config versions (snapshot copy only, never the live DB). Update the `diagnostics-export` spec and tests.
 
 ---
 
