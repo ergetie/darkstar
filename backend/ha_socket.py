@@ -359,12 +359,6 @@ class HAWebSocketClient:
                             entity_id = event.get("data", {}).get("entity_id")
                             new_state = event.get("data", {}).get("new_state", {})
 
-                            # DIAG: Log EV state changes for debugging (F50)
-                            if entity_id and "ev" in entity_id.lower():
-                                logger.debug(
-                                    f"Received state_changed for {entity_id} = {new_state.get('state')}, monitored={entity_id in self.monitored_entities}"
-                                )
-
                             if entity_id in self.monitored_entities:
                                 self._handle_state_change(entity_id, new_state)
 

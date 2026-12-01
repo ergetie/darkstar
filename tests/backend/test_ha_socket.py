@@ -106,6 +106,44 @@ async def test_connect_authenticates_subscribes_and_handles_messages():
 
 
 @pytest.mark.asyncio
+async def test_unmonitored_entity_is_never_logged_or_handled(caplog):
+    client = make_client()
+    client.running = True
+
+    def event(entity_id: str, state: str) -> dict[str, object]:
+        return {
+            "type": "event",
+            "event": {
+                "event_type": "state_changed",
+                "data": {
+                    "entity_id": entity_id,
+                    "new_state": {"state": state, "attributes": {}},
+                },
+            },
+        }
+
+    messages = [
+        {"type": "auth_required"},
+        {"type": "auth_ok"},
+        event("device_tracker.phone", "not_home_secret"),
+        event("sensor.pv", "1200"),
+    ]
+    fake_ws = FakeWebSocket(messages, client)
+
+    with (
+        patch("backend.ha_socket.websockets.connect", return_value=fake_ws),
+        patch.object(client, "_handle_state_change") as handler,
+        caplog.at_level("DEBUG"),
+    ):
+        await client.connect()
+
+    assert "device_tracker.phone" not in caplog.text
+    assert "not_home_secret" not in caplog.text
+    handler.assert_called_once()
+    assert handler.call_args.args[0] == "sensor.pv"
+
+
+@pytest.mark.asyncio
 async def test_connect_retries_after_socket_error():
     client = make_client()
     client.running = True

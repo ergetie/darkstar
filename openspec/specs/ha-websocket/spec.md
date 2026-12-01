@@ -26,3 +26,15 @@ The FastAPI lifespan shutdown in `backend/main.py` SHALL call `stop_ha_socket_cl
 - **WHEN** the FastAPI lifespan shutdown runs
 - **THEN** `stop_ha_socket_client()` is called
 - **AND THEN** the WebSocket client's `running` flag is `False`
+
+### Requirement: No logging of unmonitored entities
+The HA WebSocket client SHALL NOT write the entity id or state of an entity that Darkstar does not monitor to the log, at any log level.
+
+#### Scenario: Unmonitored entity changes state
+- **WHEN** HA sends a `state_changed` event for `device_tracker.phone` and that entity is not monitored
+- **THEN** no log record contains `device_tracker.phone` or its state
+- **AND** no state handler is invoked
+
+#### Scenario: Monitored entity changes state
+- **WHEN** HA sends a `state_changed` event for a monitored entity
+- **THEN** the state change is handled as before

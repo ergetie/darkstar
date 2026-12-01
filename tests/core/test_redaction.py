@@ -356,7 +356,7 @@ def test_mask_config_versions(tmp_path: Path) -> None:
 
     rows = after["config_versions"]
     assert "abc" not in str(rows)
-    assert rows[0][1] == "# c\nlatitude: 55.123\napi_key: <redacted>\nname: x\n"
+    assert rows[0][1] == "# c\nlatitude: 55.1\napi_key: <redacted>\nname: x\n"
     assert rows[1] == before["config_versions"][1]  # nothing to mask: untouched
     assert rows[2][1] == UNPARSEABLE_CONFIG_VERSION
     assert [r[2:] for r in rows] == [r[2:] for r in before["config_versions"]]
@@ -367,6 +367,20 @@ def test_mask_config_versions(tmp_path: Path) -> None:
         assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     finally:
         con.close()
+
+
+def test_mask_config_versions_rounds_coordinates_only(tmp_path: Path) -> None:
+    db = tmp_path / "copy.db"
+    rounded = "system:\n  latitude: 55.1\n  longitude: 13.5\n"
+    urls = "ha_url: http://example.com/path?x=1\nlongitude: 13.456\n"
+    _make_db(db, ["latitude: 55.123\nlongitude: 13.456\n", rounded, urls])
+
+    assert mask_config_versions(db) == 2
+    rows = _dump_db(db)["config_versions"]
+
+    assert rows[0][1] == "latitude: 55.1\nlongitude: 13.5\n"
+    assert rows[1][1] == rounded  # already rounded: byte for byte
+    assert rows[2][1] == "ha_url: http://example.com/path?x=1\nlongitude: 13.5\n"
 
 
 def test_mask_config_versions_without_table(tmp_path: Path) -> None:

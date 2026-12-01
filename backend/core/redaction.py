@@ -182,11 +182,18 @@ def _new_yaml() -> YAML:
     return yaml
 
 
-def _redact_node(node: Any, *, full: bool, seen: set[int] | None = None) -> bool:
+def _redact_node(
+    node: Any,
+    *,
+    full: bool,
+    round_coordinates: bool,
+    seen: set[int] | None = None,
+) -> bool:
     """Redact ``node`` in place and return True when anything changed.
 
-    ``full=False`` applies only the secret-key rule (stored config versions);
-    ``full=True`` also rounds coordinates and passes strings through ``redact_text``.
+    The secret-key rule always applies. ``round_coordinates`` rounds float
+    latitude/longitude to one decimal; ``full=True`` also passes strings through
+    ``redact_text`` (stored config versions use ``full=False``).
     """
     seen = set() if seen is None else seen
     if id(node) in seen:  # YAML anchors/aliases may share nodes
@@ -203,7 +210,7 @@ def _redact_node(node: Any, *, full: bool, seen: set[int] | None = None) -> bool
                     changed = True
                 continue
             if (
-                full
+                round_coordinates
                 and str(key).lower() in _COORDINATE_KEYS
                 and isinstance(value, float)
                 and round(value, 1) != value
@@ -214,7 +221,7 @@ def _redact_node(node: Any, *, full: bool, seen: set[int] | None = None) -> bool
                 if full and (new := redact_text(value)) != value:
                     mapping[key] = new
                     changed = True
-            elif _redact_node(value, full=full, seen=seen):
+            elif _redact_node(value, full=full, round_coordinates=round_coordinates, seen=seen):
                 changed = True
         return changed
     if isinstance(node, list):
@@ -226,7 +233,7 @@ def _redact_node(node: Any, *, full: bool, seen: set[int] | None = None) -> bool
                 if full and (new := redact_text(item)) != item:
                     items[index] = new
                     changed = True
-            elif _redact_node(item, full=full, seen=seen):
+            elif _redact_node(item, full=full, round_coordinates=round_coordinates, seen=seen):
                 changed = True
         return changed
     return False
@@ -254,7 +261,7 @@ def redact_config(yaml_text: str) -> str:
         data: Any = cast("Any", yaml).load(yaml_text)
     except (YAMLError, ValueError) as exc:
         raise RedactionError("config is not valid YAML") from exc
-    if not _redact_node(data, full=True):
+    if not _redact_node(data, full=True, round_coordinates=True):
         return yaml_text
     try:
         return _dump(yaml, data)
@@ -263,11 +270,11 @@ def redact_config(yaml_text: str) -> str:
 
 
 def _mask_blob(blob: str) -> str:
-    """Apply the secret-key rule to one stored config version."""
+    """Apply the secret-key rule and coordinate rounding to one stored config version."""
     yaml = _new_yaml()
     try:
         data: Any = cast("Any", yaml).load(blob)
-        if not _redact_node(data, full=False):
+        if not _redact_node(data, full=False, round_coordinates=True):
             return blob
         return _dump(yaml, data)
     except (YAMLError, ValueError):
@@ -275,9 +282,10 @@ def _mask_blob(blob: str) -> str:
 
 
 def mask_config_versions(db_copy_path: str | Path) -> int:
-    """Mask secrets in ``config_versions.yaml_blob`` of a database *copy*.
+    """Mask secrets and round coordinates in ``config_versions.yaml_blob`` of a database *copy*.
 
-    Only that column is rewritten, using the secret-key rule of ``redact_config``;
+    Only that column is rewritten, using the secret-key and coordinate rules of
+    ``redact_config`` (URLs and hosts are left as stored);
     a blob that cannot be parsed is replaced by a placeholder. Other columns and
     tables are untouched. Must only be called on a snapshot copy, never on the live
     database. Returns the number of rows rewritten (0 when the table is absent).

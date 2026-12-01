@@ -418,7 +418,7 @@ def _add_config_versions(db_path: Path) -> None:
         conn.execute("CREATE TABLE config_versions (id INTEGER PRIMARY KEY, yaml_blob TEXT)")
         conn.execute(
             "INSERT INTO config_versions (yaml_blob) VALUES (?)",
-            ("api_key: SECRETKEY\nbattery:\n  capacity: 10\n",),
+            ("api_key: SECRETKEY\nlatitude: 55.123\nlongitude: 13.456\nbattery:\n  capacity: 10\n",),
         )
         conn.commit()
     finally:
@@ -445,6 +445,10 @@ def test_bundle_db_masks_config_version_secrets_standalone_stays_raw(env, tmp_pa
     assert "SECRETKEY" not in blob
     assert "<redacted>" in blob
     assert "capacity: 10" in blob
+    assert "latitude: 55.1\n" in blob
+    assert "longitude: 13.5\n" in blob
+    assert "55.123" not in blob
+    assert "13.456" not in blob
     # other tables equal the live DB
     assert (
         _rows(bundle_db, tmp, "SELECT id, v FROM t ORDER BY id")
@@ -454,7 +458,12 @@ def test_bundle_db_masks_config_version_secrets_standalone_stays_raw(env, tmp_pa
     # live DB and standalone snapshot keep the original
     assert "SECRETKEY" in env.live.execute("SELECT yaml_blob FROM config_versions").fetchone()[0]
     raw = env.client.get("/api/system/db-snapshot").content
-    assert "SECRETKEY" in _rows(raw, tmp, "SELECT yaml_blob FROM config_versions")[0][0]
+    raw_blob = _rows(raw, tmp, "SELECT yaml_blob FROM config_versions")[0][0]
+    assert "SECRETKEY" in raw_blob
+    assert "latitude: 55.123" in raw_blob
+    live_blob = env.live.execute("SELECT yaml_blob FROM config_versions").fetchone()[0]
+    assert "latitude: 55.123" in live_blob
+    assert "longitude: 13.456" in live_blob
     assert _leftovers(env.root) == []
 
 
