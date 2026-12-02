@@ -14,6 +14,7 @@ import shutil
 import threading
 from collections.abc import Callable
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,6 +34,15 @@ CURRENT_CONFIG_VERSION = 2
 PERSISTENT_CONFIG_ROOT = Path("/config/darkstar")
 HA_BACKUP_DIR = Path("/share/darkstar/backups")
 CONFIG_WRITE_LOCK = threading.RLock()
+
+
+class MigrationResult(StrEnum):
+    """Outcome of a config migration run."""
+
+    MIGRATED = "migrated"  # changes were written successfully
+    UNCHANGED = "unchanged"  # config already up to date, nothing written
+    SKIPPED = "skipped"  # nothing to migrate (no file, no ruamel, no usable template)
+    FAILED = "failed"  # unreadable/invalid config, aborted merge or failed write
 
 
 def _get_persistent_backup_dir(config_path: Path) -> Path:
@@ -1406,7 +1416,7 @@ async def migrate_config(
     config_path: str = "config.yaml",
     default_path: str = "config.default.yaml",
     strict_validation: bool = True,
-) -> None:
+) -> MigrationResult:
     """
     Run config migration at startup.
     Uses ruamel.yaml to preserve comments and structure.
@@ -1416,26 +1426,50 @@ async def migrate_config(
         default_path: Path to the default config template
         strict_validation: If True, requires full production config structure.
                           If False, allows minimal configs (for tests).
+
+    Returns:
+        MigrationResult describing what actually happened.
     """
-    await asyncio.to_thread(_migrate_config_locked, config_path, default_path, strict_validation)
+    return await asyncio.to_thread(
+        _migrate_config_locked, config_path, default_path, strict_validation
+    )
 
 
-def _migrate_config_locked(config_path: str, default_path: str, strict_validation: bool) -> None:
+def _finish_without_template(
+    path: Path,
+    user_config: dict[str, Any],
+    yaml: Any,
+    strict_validation: bool,
+    pre_merge_changes: bool,
+) -> MigrationResult:
+    """Outcome when the default template is unusable: write pending changes, else skip."""
+    if not pre_merge_changes:
+        return MigrationResult.SKIPPED
+    if _write_config(path, user_config, yaml, strict_validation=strict_validation):
+        return MigrationResult.MIGRATED
+    return MigrationResult.FAILED
+
+
+def _migrate_config_locked(
+    config_path: str, default_path: str, strict_validation: bool
+) -> MigrationResult:
     with CONFIG_WRITE_LOCK:
-        _migrate_config(config_path, default_path, strict_validation)
+        return _migrate_config(config_path, default_path, strict_validation)
 
 
-def _migrate_config(config_path: str, default_path: str, strict_validation: bool) -> None:
+def _migrate_config(
+    config_path: str, default_path: str, strict_validation: bool
+) -> MigrationResult:
     path = Path(config_path)
     if not path.exists():
         logger.debug(f"Config file {config_path} not found, skipping migration")
-        return
+        return MigrationResult.SKIPPED
 
     if YAML is None:
         logger.warning(
             "ruamel.yaml not installed, skipping auto-migration. Please update config manually."
         )
-        return
+        return MigrationResult.SKIPPED
 
     # 1. Load User Config
     try:
@@ -1449,7 +1483,7 @@ def _migrate_config(config_path: str, default_path: str, strict_validation: bool
 
         if user_config_raw is None or not isinstance(user_config_raw, dict):
             logger.error(f"Config {config_path} is invalid or empty.")
-            return
+            return MigrationResult.FAILED
         user_config: dict[str, Any] = cast("dict[str, Any]", user_config_raw)
 
         # SAFETY CHECK: Verify config has minimum expected structure
@@ -1458,11 +1492,11 @@ def _migrate_config(config_path: str, default_path: str, strict_validation: bool
             logger.error(
                 f"Config {config_path} failed structure validation. Aborting migration to prevent data loss."
             )
-            return
+            return MigrationResult.FAILED
 
     except Exception as e:
         logger.error(f"Failed to read user config: {e}")
-        return
+        return MigrationResult.FAILED
 
     # 2. Migrate fields that read deprecated keys BEFORE removing them
     # 2.1 Migrate global EV charger fields into per-device ev_chargers[] entries
@@ -1585,24 +1619,24 @@ def _migrate_config(config_path: str, default_path: str, strict_validation: bool
     def_path_obj = Path(default_path)
     if not def_path_obj.exists():
         logger.warning(f"{default_path} not found. Skipping template merge.")
-        if pre_merge_changes:
-            _write_config(path, user_config, yaml, strict_validation=strict_validation)
-        return
+        return _finish_without_template(
+            path, user_config, yaml, strict_validation, pre_merge_changes
+        )
 
     try:
         with def_path_obj.open("r", encoding="utf-8") as f:
             default_config_raw = yaml.load(f)  # type: ignore[reportUnknownMemberType]
         if default_config_raw is None or not isinstance(default_config_raw, dict):
             logger.error(f"Default config {default_path} is invalid or empty.")
-            if pre_merge_changes:
-                _write_config(path, user_config, yaml, strict_validation=strict_validation)
-            return
+            return _finish_without_template(
+                path, user_config, yaml, strict_validation, pre_merge_changes
+            )
         default_config: dict[str, Any] = cast("dict[str, Any]", default_config_raw)
     except Exception as e:
         logger.error(f"Failed to read default config: {e}")
-        if pre_merge_changes:
-            _write_config(path, user_config, yaml, strict_validation=strict_validation)
-        return
+        return _finish_without_template(
+            path, user_config, yaml, strict_validation, pre_merge_changes
+        )
 
     # 4. Perform Template Merge
     # Merge user values into the template structure
@@ -1633,7 +1667,7 @@ def _migrate_config(config_path: str, default_path: str, strict_validation: bool
             logger.error("CRITICAL CONFIG VALUES WOULD BE LOST! Aborting migration.")
             logger.error("This usually means the user config failed to load properly.")
             logger.error(f"Please check {config_path} for corruption or file locks.")
-            return
+            return MigrationResult.FAILED
 
         # 5. Save if anything changed (deprecated keys removed, or structure differs from template)
         final_str_buf = io.StringIO()
@@ -1641,10 +1675,14 @@ def _migrate_config(config_path: str, default_path: str, strict_validation: bool
         structure_changed = final_str_buf.getvalue() != user_str_before
 
         if pre_merge_changes or cleanup_changed or structure_changed:
-            _write_config(path, final_config, yaml, strict_validation=strict_validation)
+            if _write_config(path, final_config, yaml, strict_validation=strict_validation):
+                return MigrationResult.MIGRATED
+            return MigrationResult.FAILED
+        return MigrationResult.UNCHANGED
 
     except Exception as e:
         logger.error(f"Template merge failed: {e}", exc_info=True)
+        return MigrationResult.FAILED
 
 
 def create_timestamped_backup(path: Path, max_backups: int = 30) -> Path | None:

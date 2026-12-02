@@ -7,7 +7,7 @@ Two small correctness gaps where Darkstar reports something it did not do. Add-o
 ## What Changes
 
 - Config migration returns an explicit outcome (migrated, unchanged, skipped, failed) instead of `None`; the add-on bootstrap logs the real outcome and never claims success after a skip or failed write. Startup continues in every case (no crash loop, config left untouched on failure).
-- `POST /api/executor/pause` no longer takes or documents `duration_minutes`. A body that still contains it is accepted and the field is ignored (backward compatible). The response no longer contains the misleading `paused_until`; it returns the engine's real result (`success`, `paused_at`, `message`, or `error` when already paused).
+- `POST /api/executor/pause` takes no parameters and no request body. The response no longer contains the misleading `paused_until`; it returns the engine's real result (`success`, `paused_at`, `message`, or `error` when already paused).
 - `executor.pause()` drops the unused `duration_minutes` argument and its docstring is corrected: the only timer is the `pause_reminder_minutes` notification, which does not end the pause.
 - Frontend `Api.executor.pause` stops sending `duration_minutes`.
 - No timed auto-resume is added (decided by the user).

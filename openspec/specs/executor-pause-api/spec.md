@@ -1,21 +1,16 @@
-# Spec Delta
+# executor-pause-api Specification
 
 ## Purpose
 Defines the executor pause endpoint so its request and response describe only what pausing actually does.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Pause has no duration
-`POST /api/executor/pause` SHALL pause the executor until it is explicitly resumed. The endpoint SHALL NOT define or honor a duration. A request body that still includes `duration_minutes` SHALL be accepted and the value ignored.
+`POST /api/executor/pause` SHALL pause the executor until it is explicitly resumed. The endpoint SHALL NOT define or honor a duration.
 
-#### Scenario: Pause without a body field
-- **WHEN** a client posts to the pause endpoint with an empty body
+#### Scenario: Plain pause
+- **WHEN** a client posts to the pause endpoint
 - **THEN** the executor SHALL become paused and the response SHALL indicate success
-
-#### Scenario: Legacy client sends duration_minutes
-- **WHEN** a client posts `{"duration_minutes": 30}` to the pause endpoint
-- **THEN** the request SHALL succeed
-- **AND** the executor SHALL remain paused until resumed, regardless of the value
 
 ### Requirement: Pause response reports real fields only
 The pause response SHALL report the pause start time (`paused_at`) and the outcome. It SHALL NOT include a `paused_until` field. When the executor is already paused, the response SHALL report that rather than claiming a new pause.

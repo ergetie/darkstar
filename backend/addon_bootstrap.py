@@ -137,10 +137,15 @@ def _read_options(options_path: Path) -> dict[str, Any]:
 
 def _run_migration(config_path: Path, default_path: Path) -> None:
     try:
-        from backend.config_migration import migrate_config
+        from backend.config_migration import MigrationResult, migrate_config
 
-        asyncio.run(migrate_config(str(config_path), str(default_path), strict_validation=False))
-        _log("Config migration completed")
+        result = asyncio.run(
+            migrate_config(str(config_path), str(default_path), strict_validation=False)
+        )
+        if result in (MigrationResult.MIGRATED, MigrationResult.UNCHANGED):
+            _log("Config migration completed")
+        else:
+            _log(f"WARNING: config migration {result.value}, config left untouched (see log above)")
     except Exception as exc:
         _log(f"WARNING: config migration failed: {type(exc).__name__}: {exc}")
 

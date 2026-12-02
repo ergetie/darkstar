@@ -92,10 +92,6 @@ class QuickActionRequest(BaseModel):
     params: dict[str, Any] = {}
 
 
-class PauseRequest(BaseModel):
-    duration_minutes: int = 60
-
-
 # --- Routes ---
 
 
@@ -218,19 +214,15 @@ async def clear_quick_action() -> dict[str, str]:
 @router.post(
     "/api/executor/pause",
     summary="Pause Executor",
-    description="Pauses the executor for a specified duration.",
+    description="Pauses the executor until it is explicitly resumed.",
 )
-async def pause_executor(payload: PauseRequest) -> dict[str, Any]:
+async def pause_executor() -> dict[str, Any]:
     executor = get_executor_instance()
     if not executor:
         raise HTTPException(500, "Executor unavailable")
 
-    executor.pause(payload.duration_minutes)
-    status = executor.get_pause_status()
-    return {
-        "status": "success",
-        "paused_until": status["paused_at"] if status else None,
-    }
+    result = executor.pause()
+    return {"status": "success" if result.get("success") else "error", **result}
 
 
 @router.post(

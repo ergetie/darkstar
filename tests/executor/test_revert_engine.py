@@ -20,9 +20,7 @@ SWITCH = "switch.inverter_battery_grid_charging"
 
 
 def _write_config(path: Path, extra: str = "") -> None:
-    path.write_text(
-        "system:\n  inverter_profile: deye\nexecutor:\n  shadow_mode: false\n" + extra
-    )
+    path.write_text("system:\n  inverter_profile: deye\nexecutor:\n  shadow_mode: false\n" + extra)
     os.utime(path, (1000, 1000))
 
 
@@ -101,7 +99,12 @@ async def test_two_events_do_not_warn_third_does(engine):
     notice = _notice(engine)
     assert notice["active"] is True
     assert notice["entities"] == [
-        {"entity": WORK_MODE, "count": 3, "commanded": "Zero Export To CT", "observed": "Export First"}
+        {
+            "entity": WORK_MODE,
+            "count": 3,
+            "commanded": "Zero Export To CT",
+            "observed": "Export First",
+        }
     ]
     engine.ha_client.send_notification.assert_awaited_once()
     assert WORK_MODE in engine.ha_client.send_notification.await_args.args[2]
@@ -180,9 +183,7 @@ async def test_restart_keeps_notice_without_renotifying(tmp_path, monkeypatch):
     store.data[REVERT_NOTICE_KEY] = json.dumps(
         {"active": True, "since": "2026-01-01T00:00:00+00:00", "entities": []}
     )
-    with patch.object(
-        ExecutorEngine, "_read_system_state", lambda self, key: store.data.get(key)
-    ):
+    with patch.object(ExecutorEngine, "_read_system_state", lambda self, key: store.data.get(key)):
         engine = _make_engine(tmp_path, monkeypatch)
     engine.history = store
     assert engine._revert_notice_active is True
@@ -198,9 +199,7 @@ async def test_restart_keeps_notice_without_renotifying(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_manual_override_tick_clears_baselines(engine):
     engine.dispatcher._verified_command[WORK_MODE] = ("x", 1.0)
-    engine._gather_system_state = AsyncMock(
-        return_value=SystemState(manual_override_active=True)
-    )
+    engine._gather_system_state = AsyncMock(return_value=SystemState(manual_override_active=True))
     with patch.object(engine, "_load_current_slot", return_value=(None, None)):
         await engine._tick()
     assert engine.dispatcher._verified_command == {}
@@ -209,7 +208,7 @@ async def test_manual_override_tick_clears_baselines(engine):
 @pytest.mark.asyncio
 async def test_paused_tick_clears_baselines(engine):
     engine.dispatcher._verified_command[WORK_MODE] = ("x", 1.0)
-    engine.pause(60)
+    engine.pause()
     await engine._tick()
     assert engine.dispatcher._verified_command == {}
 

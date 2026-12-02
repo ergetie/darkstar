@@ -885,7 +885,7 @@ class ExecutorEngine:
         with self._lock:
             return self._paused_at is not None
 
-    def pause(self, duration_minutes: int = 60) -> dict[str, Any]:
+    def pause(self) -> dict[str, Any]:
         """
         Pause the executor - stops all automated control.
 
@@ -893,7 +893,9 @@ class ExecutorEngine:
         The inverter REMAINS in its current state (not forced to idle mode).
         This allows the user to manually control devices via HA without interference.
 
-        A reminder notification will be sent after the configured duration.
+        The pause lasts until resume() is called. If pause_reminder_minutes is set, a
+        single reminder notification is sent once the pause has lasted that long; it
+        does not resume the executor.
         """
         tz = pytz.timezone(self.config.timezone)
         now = datetime.now(tz)

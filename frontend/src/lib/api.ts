@@ -1750,11 +1750,10 @@ export const Api = {
     executor: {
         status: () => getJSON<ExecutorStatusResponse>('/api/executor/status'),
         run: () => getJSON<unknown>('/api/executor/run', 'POST'),
-        pause: (durationMinutes = 60) =>
+        pause: () =>
             getJSON<{ success: boolean; paused_at?: string; message?: string; error?: string }>(
                 '/api/executor/pause',
                 'POST',
-                { duration_minutes: durationMinutes },
             ),
         resume: () =>
             getJSON<{
