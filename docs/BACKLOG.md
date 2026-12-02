@@ -47,6 +47,12 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🔧 Improvements
 
+#### [EV] Only Alert About Missing EV SoC When Charging Is Relevant
+
+**Goal:** Stop false-alarm "SoC reading unavailable" alerts when no EV charging is planned.
+
+**Notes:** `_check_ev_soc_stale` (`executor/engine.py`) sends an alert whenever the charger shows plugged in and the SoC sensor has had no valid reading for longer than `soc_stale_after_minutes`. It does not check whether a goal charge is active or charging is planned. A car that is plugged in overnight and asleep (e.g. Tesla BLE SoC going unavailable) triggers alerts in the evening (seen 2026-11-29 and 2026-11-30 on prod) even though nothing depends on the reading. Fix: alert only when a goal charge is active or EV charging is planned within a lead window, so the alert still fires if the reading is still missing when charging is about to start. Planning is still suspended while the reading is missing; only the alert changes.
+
 ---
 
 ## ✨ New Features
