@@ -263,6 +263,7 @@ The comparison SHALL return `excluded_spans`, a chronological list of maximal ru
 Each excluded slot SHALL carry the first failing check of a fixed order that follows the eligibility checks, so the reason is deterministic and never a combination.
 
 #### Scenario: Check order and codes
+- **WHEN** a slot is excluded from the comparison
 - **THEN** the order and codes are: no row (`missing_slot`); more than one row (`ambiguous_rows`); invalid battery wear cost (`battery_cost_invalid`); not recorder-owned, placeholder or backfill (`not_recorder`); user exclusion or exclude-from-comparison annotation (`user_excluded`); unsupported provenance schema (`unsupported_provenance`)
 - **AND** then per relevant component in the order import, export, load, water, ev, battery charge, battery discharge: unconfigured (`unconfigured_sensor`), snapshot or mixed (`estimated_component`), unknown or not recorder-owned (`unknown_component`), disabled battery flow (`battery_disabled_zero`)
 - **AND** then missing or invalid price (`missing_price`), missing or invalid energy (`missing_energy_value`), suspected base-load clamp (`clamp_hidden_demand`) and nonzero energy on a disabled component (`disabled_nonzero`)
@@ -322,6 +323,7 @@ The `clamp_hidden_demand` exclusion SHALL apply when any device component is unk
 The comparison coverage SHALL report partial slots, and partial slots SHALL count as covered.
 
 #### Scenario: Fields and status
+- **WHEN** the comparison reports coverage
 - **THEN** coverage includes `partial_slots`, `partial_hours` and `partial_by_component`, and the response includes `partial_spans` with start, end, slots, reason and component, built like `excluded_spans`
 - **AND** `water_unmeasured_slots` and `water_unmeasured_hours` stay for compatibility and equal the `water` entry of `partial_by_component`
 - **AND** status stays `available`/`partial` by covered-versus-total coverage only; partial slots alone do not make it `partial`

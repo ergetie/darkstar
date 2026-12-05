@@ -49,10 +49,12 @@ Load training SHALL use the same historical weather frame as PV training and SHA
 Load training and every other ML consumer of slot `load_kwh` SHALL drop slots with an unmeasured device component, because the derived load still contains that device's energy, and slots whose `quality_flags.base_load.reliable` is false (with or without `recording` provenance), and SHALL store the drop count as `dropped_unmeasured_device_rows`.
 
 #### Scenario: Drop rules
+- **WHEN** load training or another ML consumer of slot `load_kwh` selects slots
 - **THEN** a slot is dropped when any device component (`ev`, `water`, other) has method `unknown`, `snapshot` or `mixed`, or when `load` is unknown, or when `base_load.reliable` is false, so legacy rows with a fake 0 device snapshot or a clamped 0 are never trained on
 - **AND** a device with `unconfigured_zero` does not cause a drop, and rows without `recording` provenance and without a `base_load` flag are unaffected
 
 #### Scenario: Count storage
+- **WHEN** slots are dropped under these rules
 - **THEN** the count is stored in `learning_runs` `result_metrics_json` and in the load model sidecar
 
 #### Scenario: EV unknown slot dropped

@@ -55,6 +55,7 @@ Every writer of `slot_observations` SHALL record `quality_flags.base_load` as `{
 - **THEN** it applies the same flagging rules as the live recorder
 
 #### Scenario: Cumulative counters stay out
+- **WHEN** total load is computed for a slot
 - **THEN** total load is only ever integrated from the power history of `load_power`, never from a cumulative energy counter
 
 ### Requirement: Flagged slots are skipped by every base-load consumer
