@@ -45,6 +45,11 @@ NUMBER_DOMAINS = ("number", "input_number")
 # is only attributed to the inverter when the last verified write is at least this old.
 REVERT_MIN_AGE_S = 30.0
 _NO_STATE_VALUES = frozenset({"", "unavailable", "unknown", "none"})
+# States of an entity whose device or integration is down: writes are skipped.
+_UNAVAILABLE_STATES = frozenset({"unavailable", "unknown"})
+# `ActionResult.error_details` category of a write skipped because the target
+# entity is unavailable. The engine's action-failure streak ignores it.
+ENTITY_UNAVAILABLE_ERROR = "entity_unavailable"
 _UNCONFIGURED_VALUE = "CONFIGURE_ME"
 
 # Runs of anything that is not a letter or digit, collapsed to "_" by option_key().
@@ -350,6 +355,37 @@ class ActionResult:
     applied_mode: str | None = None  # The actual mode whose entities were applied
     # True when the write failed without an HTTP status (HA unreachable, timeout, retries exhausted)
     ha_unavailable: bool = False
+
+
+def _is_entity_unavailable(state: Any) -> bool:
+    """True when a raw HA state is `unavailable`/`unknown` (not a missing read)."""
+    return state is not None and str(state).strip().lower() in _UNAVAILABLE_STATES
+
+
+def _entity_unavailable_result(
+    action_type: str,
+    entity_id: str,
+    previous_value: Any,
+    new_value: Any,
+    start: float,
+    **extra: Any,
+) -> ActionResult:
+    """Non-success, non-skipped result for a write that was not attempted
+    because the target entity is unavailable. `previous_value` keeps the raw
+    state so callers can still detect an unreachable device."""
+    logger.warning("Skipping %s write to %s: entity is %s", action_type, entity_id, previous_value)
+    return ActionResult(
+        action_type=action_type,
+        success=False,
+        skipped=False,
+        message=f"Entity {entity_id} unavailable",
+        previous_value=previous_value,
+        new_value=new_value,
+        entity_id=entity_id,
+        duration_ms=int((time.time() - start) * 1000),
+        error_details=ENTITY_UNAVAILABLE_ERROR,
+        **extra,
+    )
 
 
 class HAClient:
@@ -1164,6 +1200,17 @@ class ActionDispatcher:
                 duration_ms=int((time.time() - start_time) * 1000),
             )
 
+        if _is_entity_unavailable(previous_value):
+            return _entity_unavailable_result(
+                action.entity,
+                entity_id,
+                previous_value,
+                resolved_value,
+                start_time,
+                requested_mode=mode_intent,
+                applied_mode=mode_intent,
+            )
+
         error_details = None
         ha_unavailable = False
         try:
@@ -1283,6 +1330,9 @@ class ActionDispatcher:
                 error_details=None,
             )
 
+        if _is_entity_unavailable(current):
+            return _entity_unavailable_result("water_temp", entity, current, target, start)
+
         error_details = None
         try:
             success = await self._write_entity(
@@ -1381,6 +1431,11 @@ class ActionDispatcher:
                 duration_ms=int((time.time() - start) * 1000),
             )
 
+        if _is_entity_unavailable(current):
+            return _entity_unavailable_result(
+                "water_switch", entity_id, current, action_label, start
+            )
+
         error_details = None
         try:
             success = await self._write_entity(entity_id, action_label, domain, raise_errors=True)
@@ -1456,6 +1511,11 @@ class ActionDispatcher:
                 entity_id=entity_id,
                 skipped=True,
                 duration_ms=int((time.time() - start) * 1000),
+            )
+
+        if _is_entity_unavailable(current):
+            return _entity_unavailable_result(
+                "balanced_load_entity", entity_id, current, value, start
             )
 
         error_details = None
@@ -1565,6 +1625,9 @@ class ActionDispatcher:
                 error_details=None,
             )
 
+        if _is_entity_unavailable(current):
+            return _entity_unavailable_result("max_export_power", entity, current, watts, start)
+
         error_details = None
         try:
             success = await self._write_entity(
@@ -1590,11 +1653,19 @@ class ActionDispatcher:
         # This ensures that inverter actually enforces the numeric value.
         switch_entity = self.config.inverter.grid_max_export_power_switch
         if success and _is_entity_configured(switch_entity) and switch_entity is not None:
-            logger.info("Enabling export power limit switch: %s", switch_entity)
-            try:
-                await self.ha.set_switch(switch_entity, True)
-            except HACallError as e:
-                logger.warning("Failed to enable export power limit switch: %s", str(e))
+            switch_state = await self.ha.get_state_value(switch_entity)
+            if _is_entity_unavailable(switch_state):
+                logger.warning(
+                    "Skipping export power limit switch write to %s: entity is %s",
+                    switch_entity,
+                    switch_state,
+                )
+            else:
+                logger.info("Enabling export power limit switch: %s", switch_entity)
+                try:
+                    await self.ha.set_switch(switch_entity, True)
+                except HACallError as e:
+                    logger.warning("Failed to enable export power limit switch: %s", str(e))
 
         duration = int((time.time() - start) * 1000)
 
@@ -1689,6 +1760,11 @@ class ActionDispatcher:
                 skipped=True,
                 duration_ms=int((time.time() - start) * 1000),
                 error_details=None,
+            )
+
+        if _is_entity_unavailable(current_state):
+            return _entity_unavailable_result(
+                action_type, entity_id, current_state, target_value, start
             )
 
         # Execute action
@@ -1810,6 +1886,11 @@ class ActionDispatcher:
                 error_details=None,
             )
 
+        if _is_entity_unavailable(current_state):
+            return _entity_unavailable_result(
+                "ev_charge_current", entity_id, current_state, amps, start
+            )
+
         error_details = None
         try:
             await self._write_entity(
@@ -1906,6 +1987,11 @@ class ActionDispatcher:
                 error_details=None,
             )
 
+        if _is_entity_unavailable(current_state):
+            return _entity_unavailable_result(
+                "ev_phase_mode", entity_id, current_state, option, start
+            )
+
         error_details = None
         try:
             await self.ha.set_select_option(entity_id, option)
@@ -1956,6 +2042,8 @@ class ActionDispatcher:
             "export_stop": notif.on_export_stop,
             "water_heat_start": notif.on_water_heat_start,
             "water_heat_stop": notif.on_water_heat_stop,
+            "ev_charge_start": notif.on_ev_charge_start,
+            "ev_charge_stop": notif.on_ev_charge_stop,
             "work_mode": notif.on_export_start or notif.on_export_stop,
             "override": notif.on_override_activated,
             "error": notif.on_error,

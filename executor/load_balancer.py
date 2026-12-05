@@ -850,6 +850,38 @@ class LoadBalancer:
             p for p in binding_phases if self._is_stale(p, phase_current, updated_at, now)
         ]
 
+        if stale_phases and ev.current_setpoint_a is None and ev.planner_target_a is None:
+            # Idle and unplanned: nothing to protect, so stale readings never
+            # cause a write, a stale state, a pause clock or an intervention.
+            self._ev_stale_since.pop(ev.charger_id, None)
+            return EVBalancerOutput(ev.charger_id, None, "idle"), False, False, False
+
+        if stale_phases and ev.current_setpoint_a is None:
+            # The plan wants charging but readings are stale: do not start
+            # blind. State stays idle (paused would start re-fit semantics);
+            # the normal start path runs once readings are fresh. A re-fit
+            # still needs an unbroken run of fresh readings (D17).
+            self._clear_fit_timers(ev.charger_id)
+            self._ev_stale_since.pop(ev.charger_id, None)
+            return (
+                EVBalancerOutput(ev.charger_id, None, "idle", "Waiting for fresh phase readings"),
+                False,
+                False,
+                False,
+            )
+
+        if stale_phases and ev.planner_target_a is None:
+            # Charging but the plan ended: stop rather than hold the floor.
+            self._ev_stale_since.pop(ev.charger_id, None)
+            self._ev_paused_at.pop(ev.charger_id, None)
+            self._clear_fit_timers(ev.charger_id)
+            return (
+                EVBalancerOutput(ev.charger_id, None, "idle", "Plan ended"),
+                False,
+                False,
+                False,
+            )
+
         if stale_phases:
             # A re-fit needs an unbroken run of fresh readings (D17).
             self._clear_fit_timers(ev.charger_id)

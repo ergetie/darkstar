@@ -43,6 +43,8 @@ type NotificationSettings = {
     on_soc_target_change: boolean
     on_override_activated: boolean
     on_error: boolean
+    on_ev_charge_start?: boolean
+    on_ev_charge_stop?: boolean
     on_ev_soc_stale?: boolean
     on_learned_parameter_change?: boolean
     on_inverter_mode_revert?: boolean
@@ -1591,6 +1593,16 @@ export default function Executor() {
                                         key: 'on_water_heat_stop',
                                         label: 'Water Heating Stopped',
                                         desc: 'When water heater deactivates',
+                                    },
+                                    {
+                                        key: 'on_ev_charge_start',
+                                        label: 'EV Charging Started',
+                                        desc: 'When an EV charger starts charging',
+                                    },
+                                    {
+                                        key: 'on_ev_charge_stop',
+                                        label: 'EV Charging Stopped',
+                                        desc: 'When an EV charger stops charging',
                                     },
                                     {
                                         key: 'on_soc_target_change',

@@ -31,6 +31,8 @@ function mockFetch(posts: { url: string; body: unknown }[]) {
                         on_export_stop: true,
                         on_water_heat_start: true,
                         on_water_heat_stop: false,
+                        on_ev_charge_start: true,
+                        on_ev_charge_stop: false,
                         on_soc_target_change: false,
                         on_override_activated: true,
                         on_error: true,
@@ -96,5 +98,31 @@ describe('Executor notification toggles', () => {
         await waitFor(() => expect(posts).toHaveLength(1))
         expect(posts[0].body).toEqual({ on_inverter_mode_revert: false })
         await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
+    })
+
+    it('lists the EV charge start and stop toggles with their defaults and saves their keys', async () => {
+        const posts: { url: string; body: unknown }[] = []
+        mockFetch(posts)
+        render(
+            <MemoryRouter>
+                <ExecutorPage />
+            </MemoryRouter>,
+        )
+
+        fireEvent.click(await screen.findByRole('button', { name: /Notifications/ }))
+        const startRow = (await screen.findByText('EV Charging Started')).closest(
+            'div.flex.items-center',
+        ) as HTMLElement
+        const stopRow = (await screen.findByText('EV Charging Stopped')).closest('div.flex.items-center') as HTMLElement
+        const start = within(startRow).getByRole('switch')
+        const stop = within(stopRow).getByRole('switch')
+        expect(start).toHaveAttribute('aria-checked', 'true')
+        expect(stop).toHaveAttribute('aria-checked', 'false')
+
+        fireEvent.click(stop)
+
+        await waitFor(() => expect(posts).toHaveLength(1))
+        expect(posts[0].body).toEqual({ on_ev_charge_stop: true })
+        await waitFor(() => expect(stop).toHaveAttribute('aria-checked', 'true'))
     })
 })

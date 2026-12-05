@@ -141,6 +141,8 @@ This is a software safety net, not a certified protection device. If your EV cha
             'executor.excess_pv.priority',
             'executor.notifications.on_ev_plug_in_reminder',
             'executor.notifications.on_ev_soc_stale',
+            'executor.notifications.on_ev_charge_start',
+            'executor.notifications.on_ev_charge_stop',
             'load_balancing.target_margin_percent',
             'load_balancing.fuse_preset',
             'load_balancing.fuse_safety_percent',

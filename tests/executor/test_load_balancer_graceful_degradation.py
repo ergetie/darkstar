@@ -764,9 +764,11 @@ class TestQuickRefit:
         lb.tick(t, self.QUIET, fresh(t), [ev(None)])  # fits
         t += timedelta(seconds=TICK_S)
         stale = {1: t, 2: t, 3: t - timedelta(seconds=60)}
-        # Stale-sensor behaviour is unchanged (floor fallback); it breaks the
-        # unbroken run of fresh fitting readings the re-fit needs.
-        assert lb.tick(t, self.QUIET, stale, [ev(None)]).ev_outputs[0].state == "stale_fallback"
+        # A paused charger waits (no blind start) under stale readings; the
+        # stale tick breaks the unbroken run of fresh fitting readings the
+        # re-fit needs.
+        out = lb.tick(t, self.QUIET, stale, [ev(None)]).ev_outputs[0]
+        assert (out.state, out.target_a) == ("idle", None)
         outs = _paused_ticks(lb, t, self.QUIET, ev(None), 10)
         assert [o.target_a is None for _, o in outs] == [True, True]
         outs = _paused_ticks(lb, outs[-1][0], self.QUIET, ev(None), 5)

@@ -170,7 +170,7 @@ def make_engine(
         if entity_id == "select.goe_phase_mode":
             return "3"
         if entity_id.startswith("switch."):
-            return "unavailable"  # force writes; avoid accidental "0.0" == "0" skip-match
+            return "pending"  # force writes (matches neither on nor off, and is not unavailable)
         return "0.0"
 
     def _phase_state(value: float) -> dict:

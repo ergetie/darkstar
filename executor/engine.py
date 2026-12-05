@@ -37,6 +37,7 @@ import pytz
 from backend.core.ev_live_state import (
     EVPlugState,
     consume_soc_recoveries,
+    last_known_soc,
     read_ev_live_state,
     stale_soc_episodes,
 )
@@ -51,6 +52,7 @@ from backend.core.secrets import load_home_assistant_config
 from backend.loads.service import LoadDisaggregator
 
 from .actions import (
+    ENTITY_UNAVAILABLE_ERROR,
     ActionDispatcher,
     ActionResult,
     HACallError,
@@ -2291,6 +2293,11 @@ class ExecutorEngine:
                             ws_manager.emit_sync("executor_error", error_data)
                         except Exception as ws_err:
                             logger.debug("WebSocket broadcast failed: %s", ws_err)
+
+                        # Device/integration outage: nothing to act on in Darkstar,
+                        # so it neither counts toward nor resets the streak.
+                        if r.error_details == ENTITY_UNAVAILABLE_ERROR:
+                            continue
 
                         # Command-failure streak notification (mirrors EV pattern)
                         count = self._action_fail_counts.get(r.action_type, 0) + 1
@@ -4866,8 +4873,10 @@ class ExecutorEngine:
         Episodes are tracked by the shared SoC resolver: a plugged charger whose
         SoC sensor has had no valid reading for longer than its
         ``soc_stale_after_minutes`` (goal charging suspended). The episode, and
-        with it the dedupe, ends on the next valid reading or unplug. Gated on
-        ``notifications.on_ev_soc_stale``; planning is suspended regardless.
+        with it the dedupe, ends on the next valid reading or unplug. The alert
+        is only sent while the stale SoC is relevant (``_stale_soc_relevant``)
+        and gated on ``notifications.on_ev_soc_stale``; planning is suspended
+        regardless.
 
         When an episode ends with a valid reading (recovery), one immediate
         replan is requested so the suspended goal resumes without waiting for
@@ -4882,6 +4891,8 @@ class ExecutorEngine:
         for charger_id, age in episodes.items():
             if charger_id in self._soc_stale_notified or charger_id not in names:
                 continue
+            if not self._stale_soc_relevant(charger_id):
+                continue
             self._soc_stale_notified.add(charger_id)
             if not self.config.notifications.on_ev_soc_stale:
                 continue
@@ -4895,6 +4906,37 @@ class ExecutorEngine:
                 await self.dispatcher.notify_ev_soc_stale(message)
             except Exception as e:
                 logger.warning("Failed to send stale-SoC notification: %s", describe_exception(e))
+
+    def _stale_soc_relevant(self, charger_id: str) -> bool:
+        """Whether a stale SoC reading matters for this charger (ev-soc-staleness).
+
+        True for an active manual charge, or for an active goal (target SoC and
+        a resolved deadline) whose last known SoC is below the target or that
+        keeps the charger on after the target. A goal without a last known SoC
+        or an unreadable goal state fails open (relevant).
+        """
+        if self._ev_manual_charge_active(charger_id):
+            return True
+        try:
+            from backend.core.ev_goal import resolve_next_ready_by
+            from backend.core.ev_state import read_ev_state
+
+            goal = read_ev_state().get(charger_id)
+            if not goal:
+                return False
+            target = goal.get("target_soc_percent")
+            if target is None:
+                return False
+            tz = pytz.timezone(self.config.timezone)
+            if resolve_next_ready_by(goal, datetime.now(tz), tz) is None:
+                return False
+            if goal.get("keep_on_after_target"):
+                return True
+            last = last_known_soc(charger_id)
+            return last is None or last[0] < float(target)
+        except Exception as e:
+            logger.warning("Could not evaluate stale-SoC relevance for %s: %s", charger_id, e)
+            return True
 
     def _request_soc_recovery_replan(self) -> None:
         """Replan once per stale-SoC episode that ended with a valid reading."""

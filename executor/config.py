@@ -332,6 +332,8 @@ class NotificationConfig:
     on_export_stop: bool = True
     on_water_heat_start: bool = True
     on_water_heat_stop: bool = False
+    on_ev_charge_start: bool = True
+    on_ev_charge_stop: bool = False
     on_soc_target_change: bool = False
     on_override_activated: bool = True
     on_error: bool = True
@@ -1287,6 +1289,12 @@ def load_executor_config(config_path: str = "config.yaml") -> ExecutorConfig:
         ),
         on_water_heat_stop=bool(
             notif_data.get("on_water_heat_stop", NotificationConfig.on_water_heat_stop)
+        ),
+        on_ev_charge_start=bool(
+            notif_data.get("on_ev_charge_start", NotificationConfig.on_ev_charge_start)
+        ),
+        on_ev_charge_stop=bool(
+            notif_data.get("on_ev_charge_stop", NotificationConfig.on_ev_charge_stop)
         ),
         on_soc_target_change=bool(
             notif_data.get("on_soc_target_change", NotificationConfig.on_soc_target_change)

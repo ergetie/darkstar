@@ -2,7 +2,9 @@
 
 ## Purpose
 Bound how long a last valid EV SoC reading is trusted, suspend goal charging with a warning when it goes stale, and replan once on recovery.
+
 ## Requirements
+
 ### Requirement: Resolved SoC carries a recent valid reading for a bounded window
 For each charger with a configured SoC sensor, the planner and EV API SHALL use a resolved SoC with a status:
 - `live`: the live reading is valid. Use it.
@@ -38,6 +40,7 @@ When a plugged charger's resolved SoC status is `stale`, the system SHALL apply 
 - **AND** the EV API SHALL return `status="soc_unavailable"`
 
 #### Scenario: One notification per episode
+- **GIVEN** the stale SoC is relevant (see "Stale-SoC alert only when the reading matters")
 - **WHEN** the status stays `stale` across several planner runs
 - **THEN** exactly one stale-SoC notification SHALL be sent until a valid reading is seen again
 
@@ -65,7 +68,7 @@ When a plugged charger's resolved SoC status is `stale`, the system SHALL apply 
 #### Scenario: Stale SoC API status and notification
 - **WHEN** a plugged charger's resolved SoC status is `stale`
 - **THEN** the EV API SHALL report status `soc_unavailable`, with the age of the last valid reading
-- **AND** a single notification SHALL be sent per stale episode, only when the dedicated toggle `executor.notifications.on_ev_soc_stale` (default `true`) is enabled
+- **AND** a single notification SHALL be sent per stale episode, only when the stale SoC is relevant and only when the dedicated toggle `executor.notifications.on_ev_soc_stale` (default `true`) is enabled
 - **AND** this toggle SHALL be independent of all other notification toggles and SHALL appear with them in the settings notifications section
 
 #### Scenario: Unplugged charger with stale SoC
@@ -73,6 +76,11 @@ When a plugged charger's resolved SoC status is `stale`, the system SHALL apply 
 - **THEN** it SHALL NOT be suspended, reported as `soc_unavailable` or notified
 - **AND** its goal SHALL keep being planned as assumed plugged from the resolved SoC, else the last persisted SoC regardless of age (`ev-target-charging`)
 - **AND** a missing SoC SHALL NOT be persisted as 0%; the last persisted SoC SHALL be kept instead
+
+#### Scenario: Stale SoC without relevance is not notified
+- **WHEN** a plugged charger's SoC is stale but the reading does not matter (see "Stale-SoC alert only when the reading matters")
+- **THEN** goal charging suspension and the `soc_unavailable` API status SHALL be unchanged
+- **AND** no stale-SoC notification SHALL be sent
 
 ### Requirement: SoC recovery triggers one immediate replan
 When a plugged charger's stale episode is ended by a valid SoC reading, the system SHALL request exactly one immediate replan for that episode through the shared `scheduler_service.request_replan` helper, with reason `ev_soc_recovered` and the charger's ID.
@@ -105,3 +113,46 @@ A failed or unavailable SoC read SHALL be logged as unavailable, with the carry 
 - **WHEN** a SoC read returns no data
 - **THEN** the log line SHALL state the reading is unavailable and whether the last-known value is carried or goal charging is suspended
 - **AND** SHALL NOT contain "defaulting to 0%"
+
+### Requirement: Stale-SoC alert only when the reading matters
+The stale-SoC notification SHALL be sent only when the SoC reading matters for the charger, as defined by the scenarios below, and at most once per stale episode (also when relevance begins mid-episode). Planning behaviour SHALL NOT depend on relevance.
+
+#### Scenario: No goal, no alert
+- **GIVEN** a plugged charger with no goal whose car is asleep and the SoC has been stale for 30 minutes
+- **WHEN** the executor checks stale-SoC episodes
+- **THEN** no notification SHALL be sent
+
+#### Scenario: Goal already satisfied by the last known SoC
+- **GIVEN** an active goal with target 80%, last known SoC 85% and `keep_on_after_target` not set
+- **WHEN** the SoC is stale
+- **THEN** no notification SHALL be sent
+
+#### Scenario: Goal not yet reached
+- **GIVEN** an active goal with a resolved deadline, target 80% and last known SoC 55%
+- **WHEN** the SoC becomes stale
+- **THEN** one notification SHALL be sent for the episode
+
+#### Scenario: Keep-on after target keeps the alert relevant
+- **GIVEN** an active goal with `keep_on_after_target` set and last known SoC at or above the target
+- **WHEN** the SoC is stale
+- **THEN** one notification SHALL be sent for the episode
+
+#### Scenario: Manual charge makes the reading relevant
+- **GIVEN** an active manual charge on the charger
+- **WHEN** the SoC is stale
+- **THEN** one notification SHALL be sent for the episode
+
+#### Scenario: Relevance begins mid-episode
+- **GIVEN** a stale episode with no goal and no alert sent
+- **WHEN** the user sets a goal with a target above the last known SoC, or starts a manual charge
+- **THEN** one notification SHALL be sent at that point and no further one for the same episode
+
+#### Scenario: Goal without a resolved deadline
+- **GIVEN** a `target_soc` with no resolved deadline and no manual charge
+- **WHEN** the SoC is stale
+- **THEN** no notification SHALL be sent
+
+#### Scenario: Goal with no last known SoC fails open
+- **GIVEN** an active goal with a resolved deadline and no last known SoC (e.g. after a restart), or the goal state cannot be read
+- **WHEN** the SoC is stale
+- **THEN** one notification SHALL be sent for the episode

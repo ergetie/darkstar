@@ -263,7 +263,7 @@ A shed entry in `give_way_order` SHALL give way by switching its load off once e
 - **AND** a paused charger SHALL resume per the quick re-fit rules of "Pause below minimum current with anti-flap resume"
 
 ### Requirement: Stale sensor fail-safe
-If any per-phase grid current value is missing or older than `sensor_stale_after_s` (default 30 s), the balancer SHALL immediately reduce the EV to `min_current_a`. If staleness persists beyond one resume cycle (`resume_delay_s`), the balancer SHALL pause charging. Balancing decisions SHALL never be made from stale data as if it were fresh.
+If any per-phase grid current value a charger draws on is missing or older than `sensor_stale_after_s` (default 30 s), the balancer SHALL treat that charger by its state, as detailed in the scenarios below. Stale readings SHALL NOT cause a write to a charger that is not charging and has no plan, and balancing decisions SHALL never be made from stale data as if it were fresh. A charger's plan (`planner_target_a`) covers planned, keep-on, manual-charge and surplus targets.
 
 #### Scenario: Phase sensor stops updating mid-charge
 - **WHEN** the L1 sensor's last report is older than 30 s while the EV charges at 16 A
@@ -311,6 +311,38 @@ If any per-phase grid current value is missing or older than `sensor_stale_after
 - **WHEN** a phase is in power-sensor mode with a configured voltage entity
 - **THEN** "the per-phase grid current value" for staleness purposes SHALL be considered stale if either the power reading or the voltage reading is missing or older than `sensor_stale_after_s`, i.e., the fail-safe SHALL use the older of the two readings' timestamps
 - **AND** a phase with no voltage entity configured is not affected by this rule (it always uses the nominal fallback voltage, which has no staleness of its own)
+
+#### Scenario: Idle unplanned charger under stale readings stays idle
+- **GIVEN** a charger with no setpoint and no plan (`current_setpoint_a` and `planner_target_a` both none), for example with the car unplugged
+- **WHEN** a binding phase becomes stale
+- **THEN** the balancer output for that charger SHALL be `idle` with no target
+- **AND** no write SHALL be made to the charger, no `stale_fallback` state or pause clock SHALL be created, and no stale-sensor notification or intervention SHALL be raised for it
+
+#### Scenario: Start wanted while readings are stale waits
+- **GIVEN** a charger that is not charging and whose plan wants charging
+- **WHEN** a binding phase is stale
+- **THEN** the charger SHALL stay not-charging with the reason "waiting for fresh phase readings", and no start SHALL be written
+- **AND** once the readings are fresh the charger SHALL start through the normal start path
+- **AND** the engine SHALL NOT count it as commanded, so no EV charge-failure alert follows
+
+#### Scenario: Plan ended while readings are stale stops charging
+- **GIVEN** a charger charging at 10 A whose plan has ended (`planner_target_a` none)
+- **WHEN** a binding phase is stale
+- **THEN** the charger SHALL be stopped with the reason that the plan ended, not set to `min_current_a`
+
+#### Scenario: Charging with a plan under stale readings is unchanged
+- **GIVEN** a charger charging at 16 A with an active plan target
+- **WHEN** a binding phase is stale
+- **THEN** it SHALL be set to `min_current_a` at once and paused after `resume_delay_s` of continuous staleness
+
+#### Scenario: Manual-charge and surplus targets count as a plan
+- **GIVEN** a charger charging because of a manual charge or a surplus target
+- **WHEN** a binding phase is stale
+- **THEN** the charger SHALL be treated as charging with a plan (drop to `min_current_a`, pause after `resume_delay_s`)
+
+#### Scenario: Battery and shed loads are unaffected
+- **WHEN** phase readings are stale
+- **THEN** battery grid-charging and shed-load handling SHALL behave exactly as before this change
 
 ### Requirement: Feature gating
 Load balancing SHALL run only when `load_balancing.enabled` is true and prerequisites are configured (fuse rating, per-phase sensors, at least one balanced load). When disabled or unconfigured, executor behavior SHALL be identical to the pre-change system, including binary EV control.
@@ -582,7 +614,6 @@ Battery throttle, pause and resume SHALL NOT send `notify_interventions` notific
 ### Requirement: Coordinated increases with a pending-increase ledger
 Every granted increase (EV, battery, shed, custom; ramp, plan step-up, resume or restore) SHALL be counted immediately in a cross-tick ledger of amperes per phase. Every increase SHALL pass one room gate with a single shared budget: averaged current plus pending increases plus the new one within `target_margin_percent` of `main_fuse_a`. Items expire when the measured value settles or after `pending_timeout_s`; a reduction clears them.
 
-
 #### Scenario: EV and battery do not ramp together
 - **WHEN** the EV and the battery both want to increase on the same tick and the shared room only fits one step
 - **THEN** exactly one entry SHALL receive the step, in `give_way_order` priority (frontmost gives way first, so the rearmost is restored first)
@@ -634,7 +665,6 @@ A shed load SHALL give way only after every entry above it in `give_way_order` t
 ### Requirement: Reductions act once per fresh phase sample
 The balancer SHALL detect each phase sensor's update cadence from sensor timestamps and act at most once per fresh sample. The first cut on a fresh overloaded sample SHALL be immediate. A further cut on that phase SHALL wait for the actuator's measured response, counting the ordered relief in the pool, for at most two detected sensor intervals (capped at 15 s).
 
-
 #### Scenario: Duplicate reading
 - **WHEN** two consecutive ticks see the same L1 sample
 - **THEN** the second tick SHALL NOT reduce again
@@ -667,7 +697,6 @@ A paused battery SHALL resume only after its phases fit the minimum charge for a
 
 ### Requirement: Anti-wear adaptive step pacing
 Each actuator (inverter charge power, EV current) SHALL take its next increase step once its previous step has settled in the measured value, or after `max_step_interval_s` (default 30 s), whichever comes first. Changes below `write_deadband_percent` (never below one profile step) SHALL NOT be written. Overload reductions SHALL bypass pacing and deadband.
-
 
 #### Scenario: Fast actuator ramps at its own pace
 - **WHEN** an actuator's measured value reaches each granted step within 8 s
@@ -731,7 +760,6 @@ Per-phase readings SHALL NOT be passed through an absolute value. `load_balancin
 
 ### Requirement: Balancer decisions are logged and traced
 The balancer SHALL log every decision change at INFO (entry, old and new value, reason) and not unchanged ticks. It SHALL keep a bounded ring buffer (default 600 ticks) of snapshots with raw and averaged per-phase currents and sensor ages, per-entry setpoint, plan, cap and reason, shed set, measured battery power, ledger and written values, available to the diagnostics bundle.
-
 
 #### Scenario: Transition logged once
 - **WHEN** the battery changes from `throttling` to `paused`

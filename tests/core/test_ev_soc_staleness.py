@@ -192,7 +192,7 @@ def test_kepler_gets_no_goal_for_suspended_charger():
 def engine_factory():
     paths: list[str] = []
 
-    def _make(on_ev_soc_stale: bool = True) -> ExecutorEngine:
+    def _make(on_ev_soc_stale: bool = True, relevant: bool = True) -> ExecutorEngine:
         with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
             db_path = f.name
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
@@ -214,6 +214,9 @@ def engine_factory():
                 eng = ExecutorEngine("config.yaml")
         eng.dispatcher = MagicMock()
         eng.dispatcher.notify_ev_soc_stale = AsyncMock()
+        if relevant:
+            # An active manual charge makes the stale reading matter.
+            eng._ev_manual_charge["ev1"] = MagicMock()
         return eng
 
     yield _make
@@ -292,3 +295,112 @@ async def test_recovery_of_unconfigured_charger_is_ignored(engine_factory, repla
     resolve_soc("other", 60.0, 15, now=T0 + timedelta(minutes=1))
     await eng._check_ev_soc_stale()
     replan_mock.assert_not_called()
+
+
+# --- ev-fail-safes-respect-plan-relevance: alert only when the reading matters ---
+
+
+def _goal(**overrides) -> dict:
+    goal = {"target_soc_percent": 80, "ready_by": "07:00", "repeat": "daily"}
+    goal.update(overrides)
+    return goal
+
+
+async def _check_with_goal(eng, goal):
+    state = {"ev1": goal} if goal is not None else {}
+    with patch("backend.core.ev_state.read_ev_state", return_value=state):
+        await eng._check_ev_soc_stale()
+
+
+@pytest.mark.asyncio
+async def test_no_goal_no_alert_but_episode_and_suspension_unchanged(engine_factory):
+    eng = engine_factory(relevant=False)
+    _go_stale()
+    await _check_with_goal(eng, None)
+    eng.dispatcher.notify_ev_soc_stale.assert_not_awaited()
+    assert "ev1" in stale_soc_episodes()
+    assert "ev1" not in eng._soc_stale_notified
+
+
+@pytest.mark.asyncio
+async def test_goal_already_satisfied_no_alert(engine_factory):
+    eng = engine_factory(relevant=False)
+    resolve_soc("ev1", 85.0, 15, now=T0 - timedelta(hours=2))
+    _go_stale()
+    await _check_with_goal(eng, _goal())
+    eng.dispatcher.notify_ev_soc_stale.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_goal_below_target_alerts(engine_factory):
+    eng = engine_factory(relevant=False)
+    resolve_soc("ev1", 55.0, 15, now=T0 - timedelta(hours=2))
+    _go_stale()
+    await _check_with_goal(eng, _goal())
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_keep_on_after_target_alerts(engine_factory):
+    eng = engine_factory(relevant=False)
+    resolve_soc("ev1", 90.0, 15, now=T0 - timedelta(hours=2))
+    _go_stale()
+    await _check_with_goal(eng, _goal(keep_on_after_target=True))
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_charge_alerts(engine_factory):
+    eng = engine_factory(relevant=False)
+    eng._ev_manual_charge["ev1"] = MagicMock()
+    _go_stale()
+    await _check_with_goal(eng, None)
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_relevance_beginning_mid_episode_alerts_once(engine_factory):
+    eng = engine_factory(relevant=False)
+    resolve_soc("ev1", 55.0, 15, now=T0 - timedelta(hours=2))
+    _go_stale()
+    await _check_with_goal(eng, None)
+    eng.dispatcher.notify_ev_soc_stale.assert_not_awaited()
+    for _ in range(3):
+        _go_stale()
+        await _check_with_goal(eng, _goal())
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_goal_without_resolved_deadline_no_alert(engine_factory):
+    eng = engine_factory(relevant=False)
+    resolve_soc("ev1", 55.0, 15, now=T0 - timedelta(hours=2))
+    _go_stale()
+    await _check_with_goal(eng, _goal(ready_by=None))
+    eng.dispatcher.notify_ev_soc_stale.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_goal_without_last_known_soc_fails_open(engine_factory):
+    eng = engine_factory(relevant=False)
+    _go_stale()
+    assert last_known_soc("ev1") is None
+    await _check_with_goal(eng, _goal())
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_goal_state_fails_open(engine_factory):
+    eng = engine_factory(relevant=False)
+    _go_stale()
+    with patch("backend.core.ev_state.read_ev_state", side_effect=OSError("boom")):
+        await eng._check_ev_soc_stale()
+    eng.dispatcher.notify_ev_soc_stale.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_toggle_off_irrelevant_independent(engine_factory):
+    eng = engine_factory(on_ev_soc_stale=False, relevant=True)
+    _go_stale()
+    await eng._check_ev_soc_stale()
+    eng.dispatcher.notify_ev_soc_stale.assert_not_awaited()

@@ -760,6 +760,20 @@ export const uiSections: SettingsSection[] = [
                 type: 'boolean',
             },
             {
+                key: 'executor.notifications.on_ev_charge_start',
+                label: 'On EV charging start',
+                helper: 'Notify when an EV charger is switched on by Darkstar.',
+                path: ['executor', 'notifications', 'on_ev_charge_start'],
+                type: 'boolean',
+            },
+            {
+                key: 'executor.notifications.on_ev_charge_stop',
+                label: 'On EV charging stop',
+                helper: 'Notify when an EV charger is switched off by Darkstar.',
+                path: ['executor', 'notifications', 'on_ev_charge_stop'],
+                type: 'boolean',
+            },
+            {
                 key: 'executor.notifications.on_soc_target_change',
                 label: 'On SoC target change',
                 path: ['executor', 'notifications', 'on_soc_target_change'],

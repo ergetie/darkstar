@@ -255,6 +255,60 @@ class TestShedding:
         assert {o.load_id for o in status3.shed_outputs if o.shed} == set()  # wh restored too
 
 
+class TestStaleSensorByChargerState:
+    """ev-fail-safes-respect-plan-relevance: stale readings act by charger state."""
+
+    STALE = {1: BASE - timedelta(seconds=40)}
+
+    def _tick(self, lb, setpoint, target, now=BASE, ts=None):
+        ev = EVBalancerInput("goe", [1], setpoint, target, min_current_a=6, max_current_a=16)
+        status = lb.tick(now, {1: 10.0}, self.STALE if ts is None else ts, [ev])
+        return status, status.ev_outputs[0]
+
+    def test_idle_without_plan_stays_idle(self):
+        lb = make_lb()
+        status, out = self._tick(lb, None, None)
+        assert (out.state, out.target_a) == ("idle", None)
+        assert status.state != "stale_fallback"
+        assert "goe" not in lb._ev_stale_since
+        assert "goe" not in lb._ev_paused_at
+        later = BASE + timedelta(seconds=300)
+        _, out = self._tick(lb, None, None, now=later)
+        assert (out.state, out.target_a) == ("idle", None)
+        assert "goe" not in lb._ev_paused_at
+
+    def test_start_wanted_waits_and_starts_when_fresh(self):
+        lb = make_lb()
+        status, out = self._tick(lb, None, 16)
+        assert (out.state, out.target_a) == ("idle", None)
+        assert out.reason == "Waiting for fresh phase readings"
+        assert status.state != "stale_fallback"
+        assert "goe" not in lb._ev_stale_since
+        assert "goe" not in lb._ev_paused_at
+        later = BASE + timedelta(seconds=300)
+        _, out = self._tick(lb, None, 16, now=later, ts={1: later})
+        assert out.target_a == 6
+        assert out.state == "throttling"
+
+    def test_plan_ended_stops_instead_of_floor(self):
+        lb = make_lb()
+        _, out = self._tick(lb, 10, None)
+        assert (out.state, out.target_a, out.reason) == ("idle", None, "Plan ended")
+        assert "goe" not in lb._ev_stale_since
+
+    def test_charging_with_plan_keeps_floor_then_pause(self):
+        lb = make_lb()
+        _, out = self._tick(lb, 16, 16)
+        assert (out.state, out.target_a) == ("stale_fallback", 6)
+        _, out = self._tick(lb, 16, 16, now=BASE + timedelta(seconds=125))
+        assert (out.state, out.target_a) == ("paused", None)
+
+    def test_surplus_or_manual_target_counts_as_plan(self):
+        lb = make_lb()
+        _, out = self._tick(lb, 8, 8)
+        assert (out.state, out.target_a) == ("stale_fallback", 6)
+
+
 class TestStaleSensorFailSafe:
     """4.6: stale data forces the EV to the floor, then pauses if still stale."""
 
