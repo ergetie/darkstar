@@ -107,8 +107,8 @@ class KeplerConfig:
     # Optional export limits (if any)
     max_export_power_kw: float | None = None
     max_import_power_kw: float | None = None
-    # Per-phase import limit on an EV charger's line(s): main_fuse_a x
-    # target_margin_percent/100 x nominal voltage / 1000. None = off.
+    # Per-phase import limit on a phase-limited device's line(s): main_fuse_a x
+    # nominal voltage / 1000. None = off.
     max_phase_import_kw: float | None = None
     max_inverter_ac_kw: float | None = None  # Inverter AC output limit
     inverter_topology: str = "dc_coupled"  # "dc_coupled" | "ac_coupled"

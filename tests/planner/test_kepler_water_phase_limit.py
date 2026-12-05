@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -14,9 +15,10 @@ from planner.solver.types import (
     KeplerBenchmark,
     KeplerConfig,
     KeplerInput,
+    KeplerInputSlot,
     WaterHeaterInput,
 )
-from tests.planner.test_kepler_ev_phase_limit import LIMIT_KW, _ev, _slots
+from tests.planner.test_kepler_ev_phase_limit import LIMIT_KW, START, _ev, _slots
 
 HEATER_KW = 3.0
 
@@ -84,11 +86,9 @@ def test_heater_and_ev_on_same_phase_stay_under_limit():
     assert any(s.ev_charger_results.get("a", 0.0) > 0 for s in res.slots)
     for s in res.slots:
         assert _line_load(s, 3, heater, [ev]) <= LIMIT_KW + 1e-4
-        # They cannot run together on L3 (3 kW + 3.68 kW > limit)
-        assert not (
-            s.water_heater_results.get("wh", 0.0) > 1e-6
-            and s.ev_charger_results.get("a", 0.0) > 1e-6
-        )
+        # Together on L3 they fit only at reduced EV current (3 kW + 3.68 kW > limit)
+        both = s.water_heater_results.get("wh", 0.0) + s.ev_charger_results.get("a", 0.0)
+        assert both <= LIMIT_KW + 1e-4 or s.water_heater_results.get("wh", 0.0) < 1e-6
 
 
 def test_heater_on_other_phase_than_ev_is_not_restricted():
@@ -117,9 +117,9 @@ def test_three_phase_heater_adds_no_rows():
 
 
 def test_single_phase_heater_alone_activates_constraint():
-    # 12 kW house load on every line (net/3 = 4 > limit): the heater on L3 may not run
+    # 16 kW house load on every line (net/3 > limit): the heater on L3 may not run
     heater = _heater((3,))
-    res = _solve(_cfg([heater], []), load_kwh=3.0)
+    res = _solve(_cfg([heater], []), load_kwh=4.0)
     heated = [s for s in res.slots[:-4] if s.water_heater_results.get("wh", 0.0) > 1e-6]
     assert not heated
 
@@ -127,7 +127,7 @@ def test_single_phase_heater_alone_activates_constraint():
 def test_forced_on_slot_over_limit_stays_feasible(caplog: pytest.LogCaptureFixture):
     heater = _heater((3,), force_on_slots=[0, 1, 2, 3])
     with caplog.at_level(logging.WARNING, logger="darkstar.kepler"):
-        res = _solve(_cfg([heater], []), load_kwh=3.0)
+        res = _solve(_cfg([heater], []), load_kwh=4.0)
     for t in range(4):
         assert res.slots[t].water_heater_results.get("wh", 0.0) == pytest.approx(HEATER_KW)
     assert "Per-phase limit exceeded" in caplog.text
@@ -136,7 +136,7 @@ def test_forced_on_slot_over_limit_stays_feasible(caplog: pytest.LogCaptureFixtu
 def test_min_kwh_per_day_penalised_not_infeasible_with_limit():
     # Limit blocks all heating (house load above limit): solve is still optimal
     heater = _heater((3,), min_kwh_per_day=6.0)
-    res = _solve(_cfg([heater], []), load_kwh=3.0)
+    res = _solve(_cfg([heater], []), load_kwh=4.0)
     assert res.is_optimal
 
 
@@ -151,8 +151,8 @@ def test_benchmark_mode_ignores_phase_limit():
     heater = _heater((3,))
     n = 8
     bench = KeplerBenchmark(terminal_soc_kwh=2.0, no_discharge_slots=[False] * n)
-    a = _solve(_cfg([heater], [], LIMIT_KW), load_kwh=3.0, n=n, benchmark=bench)
-    b = _solve(_cfg([heater], [], None), load_kwh=3.0, n=n, benchmark=bench)
+    a = _solve(_cfg([heater], [], LIMIT_KW), load_kwh=4.0, n=n, benchmark=bench)
+    b = _solve(_cfg([heater], [], None), load_kwh=4.0, n=n, benchmark=bench)
     assert [round(s.grid_import_kwh, 6) for s in a.slots] == [
         round(s.grid_import_kwh, 6) for s in b.slots
     ]
@@ -170,3 +170,35 @@ def test_adapter_reads_and_sanitises_heater_phases(caplog: pytest.LogCaptureFixt
         assert build(phases=[4]).phases == (1, 2, 3)
         assert build(phases=[]).phases == (1, 2, 3)
     assert "no valid phases" in caplog.text
+
+
+def test_single_phase_heater_runs_from_grid_without_battery_detour():
+    # 16 A fuse (3.68 kW/phase), ~1.6 kW base load, flat prices, battery at min SoC.
+    # Heater on L2 plus base/3 stays below the fuse rating, so no battery detour is needed.
+    n = 16
+    slots = [
+        KeplerInputSlot(
+            start_time=START + timedelta(minutes=15 * i),
+            end_time=START + timedelta(minutes=15 * (i + 1)),
+            load_kwh=0.4,
+            pv_kwh=0.0,
+            import_price_sek_kwh=1.0,
+            export_price_sek_kwh=0.0,
+        )
+        for i in range(n)
+    ]
+    heater = _heater((2,), min_kwh_per_day=3.0)
+    cfg = _cfg([heater], [], 16 * 230 / 1000)
+    cfg.min_soc_percent = 10.0
+    cfg.charge_efficiency = 0.95
+    cfg.discharge_efficiency = 0.95
+    cfg.wear_cost_sek_per_kwh = 0.05
+    res = KeplerSolver().solve(KeplerInput(slots=slots, initial_soc_kwh=2.0), cfg)
+    assert res.is_optimal
+    heated = [s for s in res.slots if s.water_heater_results.get("wh", 0.0) > 1e-6]
+    assert heated
+    for s in res.slots:
+        assert s.discharge_kwh < 1e-6
+        assert s.charge_kwh < 1e-6
+    for s in heated:
+        assert s.grid_import_kwh * 4 >= HEATER_KW + 1.6 - 1e-4

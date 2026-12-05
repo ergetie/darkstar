@@ -19,7 +19,6 @@ from backend.core.ev_power import (
     charger_power_limits,
     nominal_voltage_v,
 )
-from backend.core.load_balancing_margin import effective_target_margin_percent
 from backend.core.water_heating import active_water_heaters
 from planner.battery_limits import resolve_battery_power_limits
 
@@ -144,7 +143,11 @@ def _charger_phases(ev: dict[str, Any], charger_id: str) -> tuple[int, ...]:
 
 
 def resolve_max_phase_import_kw(planner_config: dict[str, Any]) -> float | None:
-    """Per-phase import limit in kW from the main fuse, or None when unset/invalid."""
+    """Per-phase import limit in kW: the full main fuse rating, or None when unset/invalid.
+
+    ``main_fuse_a x nominal voltage / 1000``. Independent of the load balancer's
+    ``target_margin_percent`` and ``protected_fuse_a`` (runtime-only settings).
+    """
     system: Any = planner_config.get("system") or {}
     grid: Any = system.get("grid") or {}
     try:
@@ -153,8 +156,7 @@ def resolve_max_phase_import_kw(planner_config: dict[str, Any]) -> float | None:
         return None
     if not fuse > 0 or fuse == float("inf"):
         return None
-    margin = effective_target_margin_percent(planner_config.get("load_balancing"))
-    return fuse * (margin / 100.0) * nominal_voltage_v(planner_config) / 1000.0
+    return fuse * nominal_voltage_v(planner_config) / 1000.0
 
 
 # Missed-goal grace penalty (ev-missed-goal-recovery): the grace target is soft

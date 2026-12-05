@@ -17,7 +17,7 @@ from planner.solver.types import EVChargerInput, KeplerConfig, KeplerInput, Kepl
 
 TZ = pytz_timezone("Europe/Stockholm")
 START = TZ.localize(datetime(2026, 9, 24, 0, 0))
-LIMIT_KW = 20 * 0.85 * 230 / 1000  # 3.91
+LIMIT_KW = 20 * 230 / 1000  # 4.6 (full fuse rating)
 
 
 def _slots(n: int, load_kwh: float = 0.0) -> list[KeplerInputSlot]:
@@ -137,24 +137,23 @@ def test_adapter_max_phase_import():
         c.update(kw)
         return c
 
-    assert abs(resolve_max_phase_import_kw(cfg()) - 3.91) < 1e-9
+    assert abs(resolve_max_phase_import_kw(cfg()) - 4.6) < 1e-9
     assert resolve_max_phase_import_kw({"system": {"grid": {}}}) is None
     assert resolve_max_phase_import_kw(cfg(grid={"main_fuse_a": 0})) is None
     assert resolve_max_phase_import_kw(cfg(grid={"main_fuse_a": "x"})) is None
-    assert (
-        abs(resolve_max_phase_import_kw(cfg(load_balancing={"target_margin_percent": 100})) - 4.6)
-        < 1e-9
-    )
-    assert (
-        abs(
-            resolve_max_phase_import_kw(cfg(load_balancing={"target_margin_percent": "bad"})) - 3.91
-        )
-        < 1e-9
-    )
-    assert (
-        abs(resolve_max_phase_import_kw(cfg(load_balancing={"target_margin_percent": 0})) - 3.91)
-        < 1e-9
-    )
+
+
+def test_phase_limit_ignores_load_balancer_settings():
+    base = resolve_max_phase_import_kw({"system": {"grid": {"main_fuse_a": 16}}})
+    assert base is not None and abs(base - 3.68) < 1e-9
+    for lb in (
+        {"target_margin_percent": 85},
+        {"target_margin_percent": 50, "protected_fuse_a": 10},
+        {"resume_margin_percent": 60},
+        {"target_margin_percent": "bad"},
+    ):
+        cfg = {"system": {"grid": {"main_fuse_a": 16}}, "load_balancing": lb}
+        assert resolve_max_phase_import_kw(cfg) == base, lb
 
 
 def test_adapter_charger_phases():
@@ -178,24 +177,6 @@ def test_adapter_charger_phases():
     assert phases(mk(phases=[1, 5])) == (1,)
     assert phases(mk(phases=[7])) == (1, 2, 3)
     assert phases(mk(type="binary", rated_power_kw=3.7, phases=[1])) == (1, 2, 3)
-
-
-def test_margin_matches_executor_resolution_for_legacy_key():
-    from executor.config import resolve_target_margin_percent as executor_resolve
-    from planner.solver.adapter import resolve_max_phase_import_kw as planner_kw
-
-    cases: list[dict[str, Any]] = [
-        {},
-        {"target_margin_percent": 70},
-        {"resume_margin_percent": 95},
-        {"resume_margin_percent": 90},
-        {"resume_margin_percent": 60, "target_margin_percent": 75},
-        {"resume_margin_percent": "bad"},
-    ]
-    for lb in cases:
-        cfg = {"system": {"grid": {"main_fuse_a": 20}}, "load_balancing": lb}
-        margin = float(executor_resolve(lb))
-        assert abs((planner_kw(cfg) or 0.0) - 20 * margin / 100 * 0.23) < 1e-9, lb
 
 
 def test_no_row_after_deadline():

@@ -29,7 +29,7 @@ system:
 
   grid:
     max_power_kw: 8                    # HARD limit: total grid import (kW) — the planner's import budget. Independent of main_fuse_a below: a balanced total can still overload a single phase.
-    # main_fuse_a: 20                  # Per-phase main fuse rating (A), physical hardware limit. Required (and must be user-set) for load_balancing to be enabled. Not a substitute for max_power_kw, and vice versa — they protect different things.
+    # main_fuse_a: 20                  # Per-phase main fuse rating (A), physical hardware limit. The planner uses the full rating (x nominal_voltage_v) as the per-phase limit for single-/two-phase EV chargers and water heaters. Required (and must be user-set) for load_balancing to be enabled. Not a substitute for max_power_kw, and vice versa — they protect different things.
     nominal_voltage_v: 230             # Nominal grid voltage per phase (V), EU standard 230. Single value for all kW<->A conversion: EV charger power (max_current_a x phases x V), executor charge current, and the load balancer's power-mode phases without a grid_voltage_l* sensor.
   inverter:
     max_ac_power_kw: 10.0              # Maximum inverter AC power output (PV + battery discharge)

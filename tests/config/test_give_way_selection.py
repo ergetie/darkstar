@@ -76,7 +76,7 @@ def test_protected_rating_is_separate_from_planner_grid_limit(tmp_path, protecte
     path.write_text(yaml.safe_dump(config))
     assert load_executor_config(str(path)).load_balancing.main_fuse_a == expected
     assert effective_load_balancing_selection(config)["protected_fuse_a"] == expected
-    assert resolve_max_phase_import_kw(config) == pytest.approx(20 * 0.85 * 230 / 1000)
+    assert resolve_max_phase_import_kw(config) == pytest.approx(20 * 230 / 1000)
     assert config["system"]["grid"]["main_fuse_a"] == 20
 
 

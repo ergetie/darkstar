@@ -206,7 +206,7 @@ export const systemSections: SettingsSection[] = [
                 label: 'Grid connection fuse rating (A)',
                 path: ['system', 'grid', 'main_fuse_a'],
                 type: 'number',
-                helper: 'Actual grid connection fuse per phase. The planner uses this for single-phase EV charging limits. Set a separate protected fuse in Load Balancing if you monitor a downstream circuit.',
+                helper: 'Actual grid connection fuse per phase. The planner uses the full rating as the per-phase limit for single- and two-phase EV chargers and water heaters. Set a separate protected fuse in Load Balancing if you monitor a downstream circuit.',
             },
             {
                 key: 'system.grid.max_power_kw',
