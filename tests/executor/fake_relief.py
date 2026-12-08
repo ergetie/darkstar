@@ -18,5 +18,5 @@ class InstantRelief:
             return Relief()
         return Relief(max(0, momentary_a - rating - self.tolerance_a), momentary_a > rating * 1.25)
 
-    def cooled(self, phases: list[int]) -> bool:
+    def increase_allowed(self, phases: list[int]) -> bool:
         return not self.hot.intersection(phases)

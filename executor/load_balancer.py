@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from backend.core.ev_power import DEFAULT_NOMINAL_VOLTAGE_V
 
 from .config import LoadBalancingConfig
+from .fuse_heat_store import FuseHeatStore
 from .fuse_model import FuseHeatModel, FuseHeatState, Relief
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ class ReliefTrigger(Protocol):
     def relief_needed(
         self, phase: int, momentary_a: float, now: datetime, stale: bool
     ) -> Relief: ...
-    def cooled(self, phases: list[int]) -> bool: ...
+    def increase_allowed(self, phases: list[int]) -> bool: ...
 
 
 @dataclass
@@ -410,12 +411,18 @@ class LoadBalancer:
         config: LoadBalancingConfig,
         relief_trigger: ReliefTrigger | None = None,
         interval_seconds: float = 300,
+        heat_store: FuseHeatStore | None = None,
     ):
         self._config = config
         self._selection_signature = tuple((e.kind, e.id) for e in config.give_way_order)
         self._interval_seconds = interval_seconds
         self._fuse_model = FuseHeatModel(config, interval_seconds)
         self._relief_trigger: ReliefTrigger = relief_trigger or self._fuse_model
+        # Heat survives restarts only for the built-in model; restored lazily at
+        # the first tick (its time base is the tick clock).
+        self._heat_store = heat_store if relief_trigger is None else None
+        self._heat_restored = self._heat_store is None
+        self._relief_active: set[int] = set()
         self._ev_paused_at: dict[str, datetime] = {}
         self._ev_stale_since: dict[str, datetime] = {}
         # Off commands: load_id -> off timestamp (+ human reason).
@@ -441,14 +448,8 @@ class LoadBalancer:
         self._ev_fit_1p_since: dict[str, datetime] = {}
         self._ev_last_refit_at: dict[str, datetime] = {}
         self._ev_refit_level: dict[str, int] = {}
-        # Reduction markers: after throttle, floor degrade or 1-phase relief,
-        # raises additionally wait for the affected fuse phases to cool.
-        # Cleared on plan end and pause.
-        self._ev_reduced_at: dict[str, datetime] = {}
-        # Battery grid charging (battery-load-balancing): when the cap was
-        # last cut (ramp-up hold-off), when grid charging was paused, and
-        # since when its phases have fitted the minimum charge (resume).
-        self._battery_reduced_at: datetime | None = None
+        # Battery grid charging (battery-load-balancing): when grid charging was
+        # paused, and since when its phases have fitted the minimum charge (resume).
         self._battery_paused_at: datetime | None = None
         self._battery_fit_since: datetime | None = None
         self._battery_stale_since: datetime | None = None
@@ -511,7 +512,6 @@ class LoadBalancer:
                 "_ev_fit_1p_since",
                 "_ev_last_refit_at",
                 "_ev_refit_level",
-                "_ev_reduced_at",
             ):
                 state = getattr(self, attribute)
                 for charger_id in list(state):
@@ -526,7 +526,6 @@ class LoadBalancer:
                     self._switch_on_at.pop(load_id, None)
                     self._plan_switch_seen.discard(load_id)
             if not any(e.kind == "battery" for e in config.give_way_order):
-                self._battery_reduced_at = None
                 self._battery_paused_at = None
                 self._battery_fit_since = None
                 self._battery_stale_since = None
@@ -703,6 +702,18 @@ class LoadBalancer:
             return float(max(0, math.floor(min(wanted_a, room) + _AMPS_EPSILON)))
         return wanted_a if room + _AMPS_EPSILON >= wanted_a else 0.0
 
+    def _persist_heat(self, now: datetime) -> None:
+        """Save fuse heat (rate-limited, at once when relief starts or stops)."""
+        if self._heat_store is None:
+            return
+        try:
+            active = {p for p, r in self._relief.items() if r.amount_a > 0 or r.urgent}
+            transition = active != self._relief_active
+            self._relief_active = active
+            self._heat_store.save(self._fuse_model, now, force=transition)
+        except Exception:
+            logger.exception("Fuse heat state could not be saved")
+
     def _urgent_phases(self, phases: list[int]) -> list[int]:
         """Phases where the trigger demands an immediate reduction."""
         return [p for p in phases if (r := self._relief.get(p)) is not None and r.urgent]
@@ -807,16 +818,6 @@ class LoadBalancer:
             # A reduction clears the charger's pending (granted) increase.
             self._ledger.clear(f"charger:{ev.charger_id}")
             self._ledger.clear(f"phase_return:{ev.charger_id}")
-        if output.target_a is None:
-            # Paused, idle or plan ended: the hold-off does not carry over.
-            self._ev_reduced_at.pop(ev.charger_id, None)
-        elif (
-            output.state == "throttling"
-            and ev.current_setpoint_a is not None
-            and not output.refit_from_pause
-            and (output.target_a < ev.current_setpoint_a or output.relief_1p_requested)
-        ):
-            self._ev_reduced_at[ev.charger_id] = now
         return result
 
     def _resolve_ev_decision(
@@ -1064,15 +1065,13 @@ class LoadBalancer:
                 False,
             )
 
-        if self._ev_reduced_at.get(ev.charger_id) is not None and not self._relief_trigger.cooled(
-            binding_phases
-        ):
+        if not self._relief_trigger.increase_allowed(binding_phases):
             return (
                 EVBalancerOutput(
                     ev.charger_id,
                     setpoint,
                     "throttling",
-                    f"Holding {setpoint}A — fuse heat must cool below 50%",
+                    f"Holding {setpoint}A — waiting while the fuse is relieved or heat is rising",
                 ),
                 False,
                 False,
@@ -1202,6 +1201,18 @@ class LoadBalancer:
         ceiling = min(ev.max_current_a, ev.planner_target_a or floor)
         wanted = max(floor, min(current_amps if use_current else one_phase_amps, ceiling))
         resume_phases = binding_phases if use_current else [ev.phase_1_line]
+        if not self._relief_trigger.increase_allowed(resume_phases):
+            return (
+                EVBalancerOutput(
+                    cid,
+                    None,
+                    "paused",
+                    "Waiting to resume — fuse is being relieved or heat is rising",
+                ),
+                False,
+                True,
+                False,
+            )
         amps = int(self._grant_a(f"charger:{cid}", resume_phases, float(wanted), now, whole=True))
         if amps < floor:
             return (
@@ -1312,7 +1323,6 @@ class LoadBalancer:
     # --- Battery grid charging (battery-load-balancing) ------------------
 
     def _reset_battery(self) -> None:
-        self._battery_reduced_at = None
         self._battery_paused_at = None
         self._battery_fit_since = None
         self._battery_stale_since = None
@@ -1401,7 +1411,6 @@ class LoadBalancer:
             if cap <= floor_cap:
                 return output(cap, ""), 0.0
             self._ledger.clear("battery")
-            self._battery_reduced_at = now
             return (
                 output(
                     floor_cap,
@@ -1430,7 +1439,6 @@ class LoadBalancer:
                 return output(cap, ""), 0.0
             cut = min(-binding * w_per_a, reducible)
             new_cap = cap - cut
-            self._battery_reduced_at = now
             self._ledger.clear("battery")
             measured = battery.measured_w
             if new_cap < battery.min_w:
@@ -1495,6 +1503,14 @@ class LoadBalancer:
                     ),
                     0.0,
                 )
+            if not self._relief_trigger.increase_allowed(phases):
+                return (
+                    output(
+                        0.0,
+                        "Battery: waiting to resume — fuse is being relieved or heat is rising",
+                    ),
+                    0.0,
+                )
             # Resume at the profile minimum; the rest is reached by gated ramp
             # steps (never the full momentary headroom at once).
             new_cap = min(planned, battery.min_w)
@@ -1516,12 +1532,13 @@ class LoadBalancer:
             )
 
         if cap >= planned:
-            self._battery_reduced_at = None
             return output(planned, ""), 0.0
 
-        if self._battery_reduced_at is not None and not self._relief_trigger.cooled(phases):
+        if not self._relief_trigger.increase_allowed(phases):
             return output(
-                cap, f"Battery: holding {cap / 1000:.1f} kW — fuse heat must cool below 50%"
+                cap,
+                f"Battery: holding {cap / 1000:.1f} kW — waiting while the fuse is "
+                "relieved or heat is rising",
             ), 0.0
 
         step_a = float(self.config.increase_step_a)
@@ -1547,8 +1564,6 @@ class LoadBalancer:
                 min(battery.step_w, (new_cap - cap) / 2),
                 now,
             )
-            if new_cap >= planned:
-                self._battery_reduced_at = None
             hold.cap_w = new_cap
             hold.state = "idle" if new_cap >= planned else "throttling"
             hold.reason = (
@@ -1610,12 +1625,19 @@ class LoadBalancer:
 
         # Overload detection is isolated in the trigger (D15). A phase needs
         # relief when the trigger says so; the pool is negative exactly then.
+        if not self._heat_restored and self._heat_store is not None:
+            self._heat_restored = True
+            try:
+                self._heat_store.load(self._fuse_model, now)
+            except Exception:
+                logger.exception("Fuse heat state could not be restored")
         self._relief = {
             p: self._relief_trigger.relief_needed(
                 p, phase_current.get(p, 0.0), now, self._is_stale(p, phase_current, updated_at, now)
             )
             for p in (1, 2, 3)
         }
+        self._persist_heat(now)
         headroom = {p: main_fuse_a - phase_current[p] for p in phase_current}
         # Running headroom pool consumed/replenished as each charger is
         # resolved top-down (see class docstring); kept separate from
@@ -1770,9 +1792,9 @@ class LoadBalancer:
             healthy = all(headroom.get(p, main_fuse_a) >= 0 for p in entry.phases)
             if elapsed < max(self.config.resume_delay_s, entry.min_off_s) or not healthy:
                 return
-            if not self._relief_trigger.cooled(entry.phases):
+            if not self._relief_trigger.increase_allowed(entry.phases):
                 restore_notes[entry.load_id] = (
-                    "restore waits: fuse heat must cool below 50% on every load phase"
+                    "restore waits: fuse is being relieved or heat is rising on a load phase"
                 )
                 return
             need_a, whole_phase = self._restore_need(entry)
@@ -1911,6 +1933,9 @@ class LoadBalancer:
                     and output.target_a is not None
                     and output.target_a >= entry.min_current_a
                     and not (set(entry.return_to_phases) & self._blocked_cut_phases)
+                    and self._relief_trigger.increase_allowed(
+                        sorted({*binding_phases, *entry.return_to_phases})
+                    )
                     and self.three_phase_fits(
                         entry.return_to_phases,
                         binding_phases,

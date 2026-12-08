@@ -4,7 +4,7 @@ import type { LoadBalancerStatusResponse } from '../lib/api'
 const HEAT_LABELS: Record<string, string> = {
     heating: '↑ Heating up',
     cooling: '↓ Cooling down',
-    holding: '→ Heat holding',
+    holding: '→ Held at intervention level',
     cold: 'Cold',
     stale: 'Stale · frozen',
     unavailable: 'Unavailable',
@@ -113,8 +113,8 @@ export default function FuseHeatStatus({
                     </p>
                     {hasHeat && (
                         <p>
-                            Intervene at {safety}% heat; increases and restores require heat below 50%, plus enough
-                            current headroom and the configured timing conditions.
+                            Intervene at {safety}% heat; increases and restores wait while the fuse is being relieved or
+                            heat is rising, plus enough current headroom and the configured timing conditions.
                         </p>
                     )}
                     {(allStale || Object.values(status.phase_heat_state ?? {}).includes('stale')) && (

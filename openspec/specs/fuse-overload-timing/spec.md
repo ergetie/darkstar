@@ -31,7 +31,7 @@ The fuse heat model SHALL be the default implementation of the pluggable reducti
 #### Scenario: Heat is evaluated once per tick
 - **WHEN** a tick runs
 - **THEN** the model SHALL update each fresh phase with the real time since that phase's previous update, before the relief for that tick is computed
-- **AND** a gap longer than `max(120 s, 2 x executor.interval_seconds)` SHALL NOT be integrated (heat holds), so a paused or restarted executor does not add or remove heat
+- **AND** when that time is longer than `max(120 s, 2 x executor.interval_seconds)` the whole elapsed time SHALL be treated as a gap (see "Gaps and unknown readings cool conservatively") and the current reading SHALL NOT be integrated for that tick
 
 #### Scenario: Margin is the target, not the fuse
 - **WHEN** heat triggers a reduction
@@ -44,37 +44,6 @@ The fuse heat model SHALL be the default implementation of the pluggable reducti
 #### Scenario: Power-mode sensors use converted current
 - **WHEN** a phase sensor is in power mode
 - **THEN** the heat model SHALL use the current converted by `power_to_current_a`, the same value the headroom check uses
-
-### Requirement: Per-phase thermal accumulation
-The balancer SHALL keep one heat value per phase, as a fraction of the trip time at the current overload multiple `m = current / main_fuse_a`. Heat SHALL build while `m` is at or above the preset curve's first timed point, hold steady while `m` is from 1.0 up to that point, and cool while `m` is below 1.0, at the same rate at which it built (the build rate at the most recent overload multiple on that phase). The balancer SHALL act on the worst phase.
-
-#### Scenario: Heat builds over the curve start
-- **WHEN** a phase reads 1.5x on the Typ C curve (about 300 s trip) for 150 s
-- **THEN** its heat SHALL be 50% of the trip time
-
-#### Scenario: Cooling is symmetric below the rating
-- **WHEN** a phase has 50% heat built at 1.5x and then reads below 1.0x for 150 s
-- **THEN** its heat SHALL be 0%
-
-#### Scenario: Heat holds between the rating and the curve start
-- **WHEN** a phase with 40% heat reads 1.05x on the Typ C curve (first timed point 1.13x)
-- **THEN** its heat SHALL stay at 40% for as long as the reading stays from 1.0x up to 1.13x
-
-#### Scenario: No heat below the curve start
-- **WHEN** a phase with 0% heat reads 1.05x for any length of time
-- **THEN** its heat SHALL stay 0% and no load SHALL be reduced because of it
-
-#### Scenario: Repeated short overloads add up
-- **WHEN** a phase has several short overloads separated by cool-down periods shorter than the build periods
-- **THEN** heat SHALL carry over between them and MAY reach the action threshold
-
-#### Scenario: Same logic for both fuse types
-- **WHEN** the preset is Typ C (3-pole, one pole tripping opens all) or Diazed gG (the phase blows alone)
-- **THEN** accumulation and action logic SHALL be identical; only the consequence of a trip differs
-
-#### Scenario: Worst phase decides
-- **WHEN** L1 has 20% heat and L3 has 85% heat with a safety of 80%
-- **THEN** the balancer SHALL act on L3
 
 ### Requirement: Fuse presets and curves
 The `Typ C` preset SHALL be the default; `Diazed gG` and `Custom` SHALL also be offered. Curves SHALL be in multiples of the rated current (In), so one curve per preset covers every fuse size, SHALL be interpolated log-log between points, and SHALL build no heat below the preset's first timed point. All values are read from manufacturer graphs with about +/-30% accuracy and SHALL be documented as such, with the anchor values below marked as assumptions.
@@ -128,49 +97,24 @@ The trigger SHALL flag relief urgent and call for relief in the same tick when t
 - **THEN** it SHALL keep advising `executor.interval_seconds` of 15 s or less when load balancing is enabled, because the immediate-cut rule and heat integration use that interval
 
 ### Requirement: Stale or missing readings bypass the model
-When a phase reading is missing or stale per `sensor_stale_after_s`, the model SHALL freeze its heat, SHALL NOT call for relief on it, and SHALL NOT delay or replace the existing stale-sensor fail-safes (EV charger and battery to minimum at once, pause after `resume_delay_s`).
+When a phase reading is missing or stale per `sensor_stale_after_s`, the model SHALL NOT call for relief on it and SHALL NOT delay or replace the existing stale-sensor fail-safes (EV charger and battery to minimum at once, pause after `resume_delay_s`). Heat SHALL NOT build from such a reading; the stale period SHALL be cooled conservatively when a fresh reading returns (see "Gaps and unknown readings cool conservatively").
 
 #### Scenario: Stale phase
 - **WHEN** a phase sensor is stale while its last reading was over `main_fuse_a`
-- **THEN** its heat SHALL stay frozen and the charger and the battery SHALL follow their stale fail-safe (minimum at once, pause after `resume_delay_s`), without waiting for heat
+- **THEN** no relief SHALL be called from the model and the charger and the battery SHALL follow their stale fail-safe (minimum at once, pause after `resume_delay_s`), without waiting for heat
+- **AND** the heat shown for that phase SHALL stay at its last value until a fresh reading returns
 
 #### Scenario: Heat resumes with fresh readings
-- **WHEN** the phase reading becomes fresh again
-- **THEN** heat SHALL continue from the frozen value with the first fresh reading, without integrating the stale period
-
-### Requirement: Restore after cooling
-After a cut, EV ramp-up, battery cap raises and shed-load restores SHALL wait until the worst phase the load draws on has cooled below 50% heat, replacing the `ramp_up_window_s` hold-off. This is an additional condition: the room gate, step pacing, `increase_step_a`, `resume_delay_s` and `min_off_s` still apply and all SHALL hold. `ramp_up_window_s` remains only the averaging window.
-
-#### Scenario: Cut, cool, restore
-- **WHEN** `main_fuse_a` is 16 A, `target_margin_percent` is 85, Typ C safety is 80, and L1 reads 24 A (1.5x) until heat reaches 80% (about 240 s)
-- **THEN** the balancer SHALL reduce loads on L1 until L1 is at or below 13.6 A (0.85x), below 1.0x
-- **AND** L1 heat SHALL then fall at the rate it built, so a load SHALL be ramped back or restored only after heat is below 50% (about 90 s later), and then only within the existing room-gate, pacing, target-margin and `resume_delay_s` conditions
-
-#### Scenario: Hot phase blocks restore
-- **WHEN** a load was cut and its worst phase still has 60% heat
-- **THEN** the load SHALL NOT be restored
-
-#### Scenario: Cooled phase allows a ramp step
-- **WHEN** the worst phase has cooled below 50% heat and the room gate and step pacing allow the step
-- **THEN** the balancer MAY ramp back by at most `increase_step_a` per granted step
-
-#### Scenario: Water heater restore needs room, minimum off time and cooling
-- **WHEN** a water heater was shed and its `min_off_s` and `resume_delay_s` have elapsed and the shared room gate has room for its power
-- **THEN** it SHALL NOT be restored while any phase it draws on still has 50% or more heat
-- **AND** when its phases have cooled below 50% but `min_off_s` has not elapsed, or the room gate has no room for its power, it SHALL NOT be restored either
-- **AND** only when all three hold (room for its power, `min_off_s` elapsed, heat below 50%) SHALL it be restored
-
-#### Scenario: Re-fit of a paused charger is not heat-gated
-- **WHEN** a paused charger or battery has fitted its minimum within the target margin for the confirm window
-- **THEN** it SHALL re-fit at its minimum without waiting for heat to drop below 50%, since it cannot push the phase back over the rating
+- **WHEN** the phase reading becomes fresh again after 600 s of staleness on a Typ C phase with 80% heat
+- **THEN** the first fresh reading SHALL apply the 600 s of cooling at the assumed rating and SHALL NOT integrate that reading itself for the stale period
 
 ### Requirement: Heat floor while relief is needed
-While the trigger calls for relief on a phase, that phase's heat SHALL be held at no less than the safety percentage, so the cooled gate after a cut always lasts a real cooling time from the action threshold.
+While the trigger calls for relief on a phase, that phase's heat SHALL be held at no less than the safety percentage, so cooling after a cut always starts from the action threshold.
 
 #### Scenario: Urgent cut does not skip cooling
 - **WHEN** a large overload causes an urgent cut while L1 heat is only 20%
 - **THEN** L1 heat SHALL be raised to the safety percentage at that tick
-- **AND** loads on L1 SHALL NOT ramp back or restore until L1 has cooled below 50% from there
+- **AND** L1 heat SHALL cool from there once relief is no longer called, and loads on L1 SHALL ramp back or restore only under "Increases follow the relief trigger"
 
 ### Requirement: Battery uses the same trigger
 The house battery's grid-charge cut SHALL use the same trigger as the other loads, including while it holds for unmeasured relief. The cut size SHALL come from the relief amount and the reducible grid charge, never from a lagging measured charge. Stale phases follow the battery stale fail-safe.
@@ -190,17 +134,6 @@ The house battery's grid-charge cut SHALL use the same trigger as the other load
 #### Scenario: Stale battery phase
 - **WHEN** a battery phase is stale
 - **THEN** the cap SHALL drop to the profile minimum charge value at once and grid charging SHALL pause after `resume_delay_s`, whatever the heat on that phase
-
-### Requirement: Heat state lifecycle
-Heat state SHALL be kept in memory only. After an executor restart heat SHALL start at 0 on every phase. A change to `fuse_preset`, `fuse_custom_points` while Custom is selected, or `main_fuse_a` at runtime SHALL reset heat to 0 on every phase.
-
-#### Scenario: Restart
-- **WHEN** the executor restarts while a phase has 70% heat
-- **THEN** heat SHALL be 0% on every phase after the restart
-
-#### Scenario: Preset or fuse rating changes
-- **WHEN** `fuse_preset` or `main_fuse_a` is changed at runtime
-- **THEN** all phase heat SHALL be reset to 0
 
 ### Requirement: Fuse configuration keys
 The `load_balancing` config SHALL support `fuse_preset` (`typ_c` | `diazed_gg` | `custom`, default `typ_c`), `fuse_safety_percent` (see "Safety percentage") and `fuse_custom_points` (a list of exactly two points, each with `overload_percent` from 101 to 1000 and `time_s` from 0.5 to 86400). Validation failures SHALL name the key and its valid range.
@@ -247,7 +180,6 @@ The load-balancing settings UI SHALL follow `docs/design-system/AI_GUIDELINES.md
 - **WHEN** the section is displayed
 - **THEN** it SHALL NOT show a pause delay or an immediate-pause field
 
-
 ### Requirement: Live fuse characteristic graph
 The Overload Handling section SHALL show a responsive, accessible live characteristic graph for every preset, with logarithmic axes and labelled fuse-trip and safety-scaled cold-start threshold curves matching the executor model. It SHALL explain approximation and response limits.
 
@@ -274,7 +206,7 @@ The load-balancing status views SHALL show per-phase estimated fuse heat alongsi
 
 #### Scenario: Independent phase trends
 - **WHEN** heat rises on L1, falls on L2 and stays constant on L3 during a model evaluation
-- **THEN** status SHALL report heating, cooling and holding (or cold at zero) respectively, and each phase SHALL show its own heat bar, percentage and intervention marker
+- **THEN** status SHALL report heating, cooling and holding (or cold at zero) respectively, where holding occurs only while relief keeps heat at the safety percentage, and each phase SHALL show its own heat bar, percentage and intervention marker
 - **AND** an idle balancer accumulating heat SHALL say it is monitoring an overload rather than reporting within limits
 
 #### Scenario: Sensor and executor freshness
@@ -283,8 +215,8 @@ The load-balancing status views SHALL show per-phase estimated fuse heat alongsi
 - **AND** missing telemetry SHALL be unavailable rather than fabricated as zero heat
 
 #### Scenario: Heat hold explanation
-- **WHEN** an EV, battery or shed restore is held by its heat cooling gate
-- **THEN** the status SHALL explain that increasing or restoring requires heat below 50%, without implying that other room, pacing or minimum-off conditions no longer apply
+- **WHEN** an EV, battery or shed increase is held because relief is called or heat rose in this tick
+- **THEN** the status SHALL explain that increasing or restoring waits while the fuse is being relieved or heat is rising, without implying that other room, pacing or minimum-off conditions no longer apply
 
 #### Scenario: Clear settings and compact presentation
 - **WHEN** the user reviews load-balancing settings
@@ -296,3 +228,152 @@ The load-balancing status views SHALL show per-phase estimated fuse heat alongsi
 - **THEN** each phase SHALL appear once, grouping its current bar and smaller heat bar with percentage and trend
 - **AND** redundant heat summaries SHALL be omitted and explanations SHALL be in a collapsed accessible disclosure
 - **AND** stale readings SHALL override the within-limits headline without marking other fresh phases stale
+
+### Requirement: Increases follow the relief trigger
+EV ramp-ups, battery cap raises, shed-load restores and the return from 1-phase to 3-phase SHALL NOT be blocked by a heat level. An increase SHALL be allowed only while the trigger calls for no relief on the load's phases and no such phase's heat rose in the same tick, and only when it also passes the unchanged room gate, step pacing, `resume_delay_s` and `min_off_s`. A stale or unavailable phase SHALL NOT allow an increase.
+
+#### Scenario: Cut, then ramp back right away
+- **WHEN** `main_fuse_a` is 16 A, `target_margin_percent` is 85, Typ C safety is 80, and L1 reads 24 A (1.5x) until heat reaches 80% (about 240 s)
+- **THEN** the balancer SHALL reduce loads on L1 until L1 is at or below 13.6 A (0.85x)
+- **AND** while L1 heat falls (m/k0 = 0.752 gives about 0.43 of the no-load rate) a load MAY be ramped back or restored at once, within the room gate, step pacing, `resume_delay_s` and `min_off_s`, with no wait for heat to reach a level
+
+#### Scenario: Hot phase below the rating still ramps
+- **WHEN** a Typ C phase has 75% heat, reads 0.95x (heat falling), the trigger calls for no relief and the room gate and step pacing allow it
+- **THEN** an EV ramp of `increase_step_a` (1 A) SHALL be granted
+
+#### Scenario: A tick where heat rose blocks the step
+- **WHEN** the same phase's heat rose in this tick (state "heating", for example a reading at or above the first timed point)
+- **THEN** no EV, battery, shed or 3-phase increase on that phase SHALL be granted in this tick, even if the room gate would allow it
+
+#### Scenario: Relief call blocks increases
+- **WHEN** the trigger calls for relief on any phase a load draws on
+- **THEN** that load SHALL NOT be increased or restored
+
+#### Scenario: Water heater restore needs room, minimum off time and no relief
+- **WHEN** a water heater was shed and its `min_off_s` and `resume_delay_s` have elapsed
+- **THEN** it SHALL be restored only when the shared room gate has room for its power, no phase it draws on calls for relief and no such phase's heat rose in this tick
+- **AND** when any of these fails it SHALL NOT be restored
+
+#### Scenario: Re-fit of a paused charger
+- **WHEN** a paused charger or battery has fitted its minimum within the target margin for the confirm window
+- **THEN** it SHALL re-fit at its minimum under the same relief and heat-rise conditions, since the target margin keeps the phase below the curve start
+
+#### Scenario: A renewed overload is still caught
+- **WHEN** an increase is granted and the phase later reads above the curve start again
+- **THEN** heat SHALL build again and the unchanged safety-percentage trigger SHALL call for relief
+
+### Requirement: Cooling time constant derived from the curve
+Each curve SHALL have one cooling time constant `tau`, derived deterministically from the configured points with no new setting. For every point `(k, t)` with `k > k0` (where `k0` is the curve's first anchor multiple) the first-order fit `tau_k = t / ln(k^2 / (k^2 - k0^2))` SHALL be computed; `tau` SHALL be the largest `tau_k` (the slowest, most conservative), raised to at least the floor, which is the Typ C fitted value.
+
+#### Scenario: Typ C
+- **WHEN** the preset is Typ C
+- **THEN** `tau` SHALL be about 1653 s and the floor SHALL equal that value
+
+#### Scenario: Diazed gG
+- **WHEN** the preset is Diazed gG (`k0` 1.25)
+- **THEN** `tau` SHALL be about 3820 s
+
+#### Scenario: Custom default points use the floor
+- **WHEN** the preset is Custom with points 130% / 1200 s and 300% / 4 s (`k0` 1.3, fitted tau about 19 s)
+- **THEN** `tau` SHALL be the floor, about 1653 s
+
+#### Scenario: Slower custom curve exceeds the floor
+- **WHEN** the preset is Custom and the fit of a point gives a value above the floor
+- **THEN** `tau` SHALL be that larger value
+
+### Requirement: Gaps and unknown readings cool conservatively
+When the time since a phase's last evaluation is longer than `max(120 s, 2 x executor.interval_seconds)`, or the phase reading was stale or unavailable in the meantime, the model SHALL cool the phase's heat over the whole elapsed time as if the phase ran at the rating (`m = 1.0`, factor `1 - (1/k0)^2`). It SHALL NOT assume 0 A for unknown time and SHALL NOT hold the heat.
+
+#### Scenario: Long executor gap
+- **WHEN** a Typ C phase has 80% heat and the next evaluation comes 1800 s later
+- **THEN** heat SHALL be `0.8 x exp(-1800 x (1 - (1/1.13)^2) / 1653)`, about 63%, not 80% and not 0%
+
+#### Scenario: Gap does not integrate the new reading
+- **WHEN** a gap ends with a reading of 1.5x
+- **THEN** the gap SHALL cool at the assumed rating and the 1.5x reading SHALL start building heat only from the following tick
+
+#### Scenario: Floor still applies after a gap
+- **WHEN** a gap ends and the trigger calls for relief on the phase
+- **THEN** the heat SHALL be no less than the safety percentage
+
+### Requirement: Heat persists across restarts
+The executor SHALL save per-phase heat, each phase's timestamp and the curve signature (preset, `main_fuse_a`, custom points) to a runtime JSON file under `data/`, written atomically, never committed and without database changes. It SHALL write at most every 30 s and immediately when relief starts or stops on a phase. On the first enabled balancer tick after startup it SHALL load the file only when the signature matches and SHALL apply the gap cooling for the elapsed time.
+
+#### Scenario: Round trip
+- **WHEN** heat is saved and the executor restarts 60 s later with the same signature
+- **THEN** each phase's heat SHALL equal the saved value cooled for the elapsed time at the assumed rating
+
+#### Scenario: Write rate limit
+- **WHEN** heat changes every tick with no relief transition
+- **THEN** the file SHALL be written at most once per 30 s
+
+#### Scenario: Relief transition writes at once
+- **WHEN** relief starts or stops on a phase
+- **THEN** the file SHALL be written in that tick even if the last write was under 30 s ago
+
+#### Scenario: Signature mismatch
+- **WHEN** the saved preset, `main_fuse_a` or custom points differ from the configuration at startup
+- **THEN** all heat SHALL start at 0 and one log line SHALL state why
+
+#### Scenario: Missing or corrupt file
+- **WHEN** the file is missing, unreadable or not valid state
+- **THEN** all heat SHALL start at 0, one log line SHALL be written, and the executor SHALL start normally
+
+#### Scenario: Write failure
+- **WHEN** the file cannot be written
+- **THEN** the tick SHALL continue unaffected and the failure SHALL be logged without flooding
+
+### Requirement: Per-phase heat evolution
+The balancer SHALL keep one heat value per phase, as a fraction of trip time at `m = current / main_fuse_a`. Heat SHALL build at `m >= k0` (the curve's first timed point) and cool at `m < k0`, with no band where it does neither. Cooling SHALL not depend on earlier heating: heat decays exponentially at rate `(1 - (m/k0)^2) / tau`, integrated exactly per interval. The balancer SHALL act on the worst phase.
+
+#### Scenario: Heat builds over the curve start
+- **WHEN** a phase reads 1.5x on the Typ C curve (about 300 s trip) for 150 s
+- **THEN** its heat SHALL be 50% of the trip time
+
+#### Scenario: Cooling at no load
+- **WHEN** a Typ C phase has 80% heat and then reads 0 A
+- **THEN** its heat SHALL fall to 50% after `tau x ln(1.6)`, about 777 s (13 min)
+
+#### Scenario: Cooling is slower near the rating
+- **WHEN** a Typ C phase with 80% heat reads 1.0x (m/k0 about 0.885) instead of 0 A
+- **THEN** its heat SHALL fall more slowly than at 0 A, at the rate factor 1 - (1/1.13)^2 of about 0.22 of the no-load rate
+- **AND** cooling SHALL reach zero rate only at `k0`
+
+#### Scenario: No frozen band
+- **WHEN** a Typ C phase with 40% heat reads 1.05x (above the rating, below the first timed point 1.13x)
+- **THEN** its heat SHALL cool at the rate factor 1 - (1.05/1.13)^2 for as long as the reading stays there, and SHALL NOT stay at 40%
+
+#### Scenario: No heat below the curve start
+- **WHEN** a phase with 0% heat reads 1.05x for any length of time
+- **THEN** its heat SHALL stay 0% and no load SHALL be reduced because of it
+
+#### Scenario: A big overload does not cool quickly
+- **WHEN** a Typ C phase reads 1.75x (trip about 85 s) until heat reaches 80%, is cut to 0.85x, and then stays there
+- **THEN** heat SHALL take far longer than 30 s to fall below 50% (the cooling rate does not depend on the 85 s trip time)
+
+#### Scenario: A small overload does not cool slowly
+- **WHEN** a Typ C phase reads 1.2x (trip 3600 s) until it has built heat and then reads 0 A
+- **THEN** the time to fall from 80% to 50% SHALL be the same as after a big overload, about 13 min, not about 18 min
+
+#### Scenario: Repeated short overloads add up
+- **WHEN** a phase has several short overloads separated by cool-down periods shorter than the cooling needed to clear their heat
+- **THEN** heat SHALL carry over between them and MAY reach the action threshold
+
+#### Scenario: Same logic for both fuse types
+- **WHEN** the preset is Typ C (3-pole, one pole tripping opens all) or Diazed gG (the phase blows alone)
+- **THEN** accumulation and action logic SHALL be identical, with the preset's own `k0` and `tau`; only the consequence of a trip differs
+
+#### Scenario: Worst phase decides
+- **WHEN** L1 has 20% heat and L3 has 85% heat with a safety of 80%
+- **THEN** the balancer SHALL act on L3
+
+### Requirement: Heat reset on curve change
+A change to `fuse_preset`, `fuse_custom_points` while Custom is selected, or `main_fuse_a` at runtime SHALL reset heat to 0 on every phase.
+
+#### Scenario: Preset or fuse rating changes
+- **WHEN** `fuse_preset` or `main_fuse_a` is changed at runtime
+- **THEN** all phase heat SHALL be reset to 0 and the saved state SHALL follow the new signature
+
+#### Scenario: Restart with matching curve
+- **WHEN** the executor restarts while a Typ C phase had 70% heat 5 min before and the saved curve signature matches
+- **THEN** heat SHALL be restored and cooled for the 5 min at the assumed rating before the first evaluation

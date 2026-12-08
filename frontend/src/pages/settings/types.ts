@@ -1378,7 +1378,7 @@ export const loadBalancingSections: SettingsSection[] = [
     {
         title: 'Overload Handling',
         description:
-            'Fuse heat determines when loads give way. The target margin leaves room below the fuse; increases and restores wait for heat below 50%.',
+            'Fuse heat determines when loads give way. The target margin leaves room below the fuse; increases and restores wait while the fuse is being relieved or heat is rising.',
         fields: [
             {
                 key: 'load_balancing.target_margin_percent',

@@ -23,7 +23,7 @@ describe('estimated fuse heat', () => {
         render(<FuseHeatStatus status={status} />)
         expect(screen.getByText(/↑ Heating up/)).toBeInTheDocument()
         expect(screen.getByText(/↓ Cooling down/)).toBeInTheDocument()
-        expect(screen.getByText(/→ Heat holding/)).toBeInTheDocument()
+        expect(screen.getByText(/→ Held at intervention level/)).toBeInTheDocument()
         expect(screen.getByRole('meter', { name: 'L1 estimated fuse heat' })).toHaveAttribute('aria-valuenow', '82')
         expect(screen.getByRole('meter', { name: 'L2 estimated fuse heat' })).toHaveAttribute(
             'aria-valuetext',
@@ -56,12 +56,14 @@ describe('estimated fuse heat', () => {
                         planned_w: 7000,
                         cap_w: 3000,
                         state: 'throttling',
-                        reason: 'Battery: holding 3.0 kW — fuse heat must cool below 50%',
+                        reason: 'Battery: holding 3.0 kW — waiting while the fuse is relieved or heat is rising',
                     },
                 }}
             />,
         )
-        expect(screen.getByText(/increases and restores require heat below 50%/)).toBeInTheDocument()
+        expect(
+            screen.getByText(/increases and restores wait while the fuse is being relieved or heat is rising/),
+        ).toBeInTheDocument()
     })
     it('keeps above-scale values readable and missing phases unavailable', () => {
         render(

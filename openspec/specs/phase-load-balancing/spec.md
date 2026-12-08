@@ -247,7 +247,7 @@ A shed entry in `give_way_order` SHALL give way by switching its load off once e
 #### Scenario: Restore order is reverse of give-way order
 - **WHEN** two entries gave way (the higher-listed first, then the lower-listed) and headroom recovers durably
 - **THEN** the lower-listed entry SHALL be restored before the higher-listed entry
-- **AND** each restore SHALL wait for its own conditions (confirm window for a charger; for a shed load `resume_delay_s`, its `min_off_s`, room for its power through the shared room gate, and its phases cooled below 50% fuse heat)
+- **AND** each restore SHALL wait for its own conditions (confirm window for a charger; for a shed load `resume_delay_s`, its `min_off_s`, room for its power through the shared room gate, and the increase conditions of `fuse-overload-timing` "Increases follow the relief trigger")
 
 #### Scenario: Shed actuation by load type
 - **WHEN** a shed entry gives way
@@ -259,7 +259,7 @@ A shed entry in `give_way_order` SHALL give way by switching its load off once e
 #### Scenario: Reverse-order restore
 - **WHEN** loads are restored after an overload
 - **THEN** restore SHALL happen in exact reverse `give_way_order` (the last entry to give way is restored first), across chargers and shed loads alike
-- **AND** a shed load SHALL be restored only when all of the following hold: `resume_delay_s` and its `min_off_s` have elapsed, the shared room gate has room for its power on each of its phases within the target margin, and every phase it draws on has cooled below 50% fuse heat (see `fuse-overload-timing` "Restore after cooling")
+- **AND** a shed load SHALL be restored only when all of the following hold: `resume_delay_s` and its `min_off_s` have elapsed, the shared room gate has room for its power on each of its phases within the target margin, the trigger calls for no relief on any phase it draws on, and no such phase's heat rose in this tick (see `fuse-overload-timing` "Increases follow the relief trigger")
 - **AND** a paused charger SHALL resume per the quick re-fit rules of "Pause below minimum current with anti-flap resume"
 
 ### Requirement: Stale sensor fail-safe
@@ -511,34 +511,6 @@ The balancer SHALL apply the degradation ladder below when a charger phase needs
 - **THEN** the charger SHALL be held at `min_current_a` rather than paused, unless the trigger flags the phase urgent
 - **AND** chargers without phase switching SHALL behave exactly as before this requirement
 
-### Requirement: Ramp-up hold-off after a setpoint reduction
-After a setpoint reduction, EV increases SHALL wait for the worst charger phase to cool below 50% fuse heat (see `fuse-overload-timing` "Restore after cooling") and pass the shared room gate and adaptive step pacing.
-
-#### Scenario: Cooling hold-off scope and lifecycle
-- **WHEN** the balancer evaluates this behavior
-- **THEN** After the balancer reduces an EV charger's setpoint for any reason (throttle, floor degrade, 1-phase relief), it SHALL NOT increase that charger's setpoint until the worst phase the charger draws on has cooled below 50% fuse heat (see `fuse-overload-timing` "Restore after cooling"). This is an additional condition: the increase SHALL also pass adaptive step pacing and the shared room gate (see "Coordinated increases with a pending-increase ledger"), and all three SHALL hold. `ramp_up_window_s` remains only the averaging window for increases and SHALL NOT delay an increase by itself. Reductions SHALL NOT be delayed by the hold-off. The hold-off SHALL be cleared when the charger's plan ends or it is paused.
-
-#### Scenario: New house load does not cause a sawtooth
-- **WHEN** a water heater starts on L3 and the balancer reduces the charger from 10 A to 8 A at 12:39:20
-- **AND** the 60 s average of L3 still leaves room because it contains samples from before the load started
-- **THEN** the balancer SHALL NOT raise the setpoint while the worst phase still has 50% or more heat
-
-#### Scenario: Ramp resumes after the hold-off
-- **WHEN** the worst phase has cooled below 50% heat, the previous step has settled or `max_step_interval_s` has passed, and the averaged current plus pending increases plus the step stays within the target margin
-- **THEN** the balancer SHALL raise the setpoint by at most `increase_step_a` per granted step
-
-#### Scenario: Cooled phase alone is not enough
-- **WHEN** the worst phase has cooled below 50% heat but the shared room gate or step pacing does not allow the step
-- **THEN** the balancer SHALL NOT raise the setpoint
-
-#### Scenario: A further reduction restarts the hold-off
-- **WHEN** the balancer reduces the setpoint again during the hold-off
-- **THEN** the hold-off SHALL restart from the new reduction
-
-#### Scenario: Reductions are never held
-- **WHEN** the trigger calls for relief on a phase during the hold-off
-- **THEN** the balancer SHALL reduce the setpoint in the same tick
-
 ### Requirement: Battery grid charging gives way in the user-ordered list
 When `give_way_order` contains a `battery` entry, the balancer SHALL treat battery grid charging as a give-way entry at that position, drawing on all three phases (the inverter is assumed to be 3-phase). When a battery phase still needs relief after the entries above have given way (see "Reduction triggering is pluggable"), the balancer SHALL cut the charge cap by the remaining relief amount spread evenly over those phases, within zero and the planned value, and fold the relief into the pool.
 
@@ -576,25 +548,6 @@ The executor SHALL apply the battery cap by lowering `ControllerDecision.charge_
 #### Scenario: Cap below minimum
 - **WHEN** the capped value is below `min_charge_a` (or `min_charge_w`)
 - **THEN** the executor SHALL dispatch `idle` and report the battery as paused
-
-### Requirement: Battery charge ramps back after relief
-After a reduction, battery raises SHALL wait for the worst battery phase to cool below 50% fuse heat, pass the shared room gate and adaptive step pacing, and stay within plan and the averaged target margin.
-
-#### Scenario: Battery increase and restore conditions
-- **WHEN** the balancer evaluates this behavior
-- **THEN** After a reduction, battery raises SHALL wait until the worst battery phase has cooled below 50% fuse heat (see `fuse-overload-timing` "Restore after cooling"). This is an additional condition to the shared room gate and adaptive step pacing, not a replacement: all raises, including plan step-ups, SHALL use the shared room gate, at most `increase_step_a` per phase per granted step, within the averaged `target_margin_percent` and never above plan. `ramp_up_window_s` remains only the averaging window. A paused battery SHALL restore in reverse list order under "Battery resume uses escalating back-off and a target margin".
-
-#### Scenario: Relief after the washing machine stops
-- **WHEN** the battery was throttled, the averaged L1 current has dropped well below the target margin and the worst battery phase has cooled below 50% heat
-- **THEN** the cap SHALL rise stepwise toward the plan and never exceed it
-
-#### Scenario: Hot phase blocks the raise
-- **WHEN** the battery was throttled and a battery phase still has 50% or more heat
-- **THEN** the cap SHALL NOT rise, even when the room gate and step pacing would allow it
-
-#### Scenario: Paused battery blocks restores above it
-- **WHEN** the battery is paused and a shed load listed above it is shed
-- **THEN** the shed load SHALL NOT be restored before the battery resumes
 
 ### Requirement: Battery entry under stale phase sensors
 When any phase the battery draws on is stale, the balancer SHALL apply the same fail-safe as for the EV charger: immediately reduce the battery grid-charge cap to the profile minimum charge value, and pause grid charging (idle) when staleness persists beyond `resume_delay_s`. Balancing decisions SHALL NOT be made from stale data as if fresh.
@@ -722,11 +675,11 @@ Water heaters and custom switches SHALL respect `min_on_s` and `min_off_s` (defa
 - **THEN** it SHALL NOT be restored before `min_off_s` has elapsed
 
 ### Requirement: Reduction triggering is pluggable
-A single stateful reduction trigger SHALL govern all overload reductions and expose whether phases have cooled enough for increases and restores. The default SHALL be the time-based fuse model of `fuse-overload-timing`.
+A single stateful reduction trigger SHALL govern all overload reductions and expose whether increases and restores are allowed on a set of phases (no relief called and no heat rise in the same tick). The default SHALL be the time-based fuse model of `fuse-overload-timing`.
 
 #### Scenario: Shared trigger contract
 - **WHEN** the balancer evaluates this behavior
-- **THEN** The decision that a phase needs relief (overload detection) SHALL be isolated behind a single trigger consumed by all reduction paths: EV throttle, floor degrade, 1-phase relief request, pause, battery cut, shed and the urgent bypass of the hold for unmeasured relief. It SHALL be evaluated once per phase per tick from the momentary reading, its freshness and the tick time, and SHALL return the amount of relief in amperes and whether it is urgent. No other code path SHALL compare readings with the fuse rating or apply an overload delay. The trigger MAY keep per-phase state and SHALL expose whether a set of phases has cooled enough to allow increases and restores. The default trigger is the time-based fuse model of `fuse-overload-timing`. Replacing it SHALL NOT change the ledger, the room gate, step pacing, the fresh-sample guard or the give-way ladder.
+- **THEN** The decision that a phase needs relief (overload detection) SHALL be isolated behind a single trigger consumed by all reduction paths: EV throttle, floor degrade, 1-phase relief request, pause, battery cut, shed and the urgent bypass of the hold for unmeasured relief. It SHALL be evaluated once per phase per tick from the momentary reading, its freshness and the tick time, and SHALL return the amount of relief in amperes and whether it is urgent. No other code path SHALL compare readings with the fuse rating or apply an overload delay. The trigger MAY keep per-phase state and SHALL expose whether increases and restores are allowed on a set of phases: not when relief is called on any of them, when their heat rose in the tick, or when a reading is stale or unavailable. The default trigger is the time-based fuse model of `fuse-overload-timing`. Replacing it SHALL NOT change the ledger, the room gate, step pacing, the fresh-sample guard or the give-way ladder.
 
 #### Scenario: Trigger swapped
 - **WHEN** a different trigger is supplied
@@ -830,3 +783,42 @@ An active shedding intervention SHALL remain reported while a protection-cut loa
 - **WHEN** a load is removed from balancing or balancing is disabled
 - **THEN** it SHALL no longer contribute active shedding status or stale notification state
 - **AND** a future genuine intervention after re-enabling SHALL be eligible for its own notification
+
+### Requirement: EV increases follow the relief trigger
+EV increases, including a return from 1-phase to 3-phase, SHALL be allowed only when the trigger allows increases on the worst charger phases (see `fuse-overload-timing` "Increases follow the relief trigger") and the increase passes adaptive step pacing and the shared room gate. `ramp_up_window_s` remains only the averaging window and SHALL NOT delay an increase by itself. Reductions SHALL NOT be delayed.
+
+#### Scenario: New house load does not cause a sawtooth
+- **WHEN** a water heater starts on L3 and the balancer reduces the charger from 10 A to 8 A
+- **AND** the 60 s average of L3 still leaves room because it contains samples from before the load started
+- **THEN** the pending-increase ledger, the averaged current within the target margin and the same-tick relief and heat-rise conditions SHALL keep the setpoint from being raised while the phase is over the target margin or calls for relief
+
+#### Scenario: Ramp resumes with heat still falling
+- **WHEN** the previous step has settled or `max_step_interval_s` has passed, the averaged current plus pending increases plus the step stays within the target margin, no relief is called and heat did not rise this tick
+- **THEN** the balancer SHALL raise the setpoint by at most `increase_step_a` per granted step, regardless of the heat level
+
+#### Scenario: Heat rose this tick
+- **WHEN** heat rose on a charger phase in this tick
+- **THEN** the balancer SHALL NOT raise the setpoint
+
+#### Scenario: Room gate alone is not enough
+- **WHEN** no relief is called and heat did not rise but the shared room gate or step pacing does not allow the step
+- **THEN** the balancer SHALL NOT raise the setpoint
+
+#### Scenario: Reductions are never held
+- **WHEN** the trigger calls for relief on a phase
+- **THEN** the balancer SHALL reduce the setpoint in the same tick
+
+### Requirement: Battery raises follow the relief trigger
+Battery cap raises SHALL be allowed only when the trigger allows increases on the battery's phases (see `fuse-overload-timing` "Increases follow the relief trigger") and SHALL pass the shared room gate and step pacing, stay within plan and the averaged `target_margin_percent`, by at most `increase_step_a` per phase per step.
+
+#### Scenario: Relief after the washing machine stops
+- **WHEN** the battery was throttled, the averaged L1 current has dropped well below the target margin, no relief is called and heat did not rise this tick
+- **THEN** the cap SHALL rise stepwise toward the plan and never exceed it
+
+#### Scenario: Relief or heat rise blocks the raise
+- **WHEN** the battery was throttled and the trigger calls for relief on a battery phase, or heat rose on one in this tick
+- **THEN** the cap SHALL NOT rise, even when the room gate and step pacing would allow it
+
+#### Scenario: Paused battery blocks restores above it
+- **WHEN** the battery is paused and a shed load listed above it is shed
+- **THEN** the shed load SHALL NOT be restored before the battery resumes

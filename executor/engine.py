@@ -74,6 +74,7 @@ from .ev_surplus import (
     one_phase_min_kw,
     three_phase_min_kw,
 )
+from .fuse_heat_store import FuseHeatStore
 from .goal_risk import pause_puts_goal_at_risk
 from .history import ExecutionHistory, ExecutionRecord
 from .load_balancer import (
@@ -433,7 +434,9 @@ class ExecutorEngine:
 
         # Real-time per-phase load balancer (universal-load-balancing)
         self._load_balancer = LoadBalancer(
-            self.config.load_balancing, interval_seconds=self.config.interval_seconds
+            self.config.load_balancing,
+            interval_seconds=self.config.interval_seconds,
+            heat_store=FuseHeatStore(),
         )
         self._last_balancer_status: LoadBalancerStatus | None = None
         self._last_balancer_planned_targets: dict[str, int | None] = {}

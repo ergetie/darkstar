@@ -233,7 +233,7 @@ export default function LoadBalancerStatusCard() {
     const label = fuseStatusLabel(status, isStale) ?? STATE_LABELS[status.state] ?? status.state
     const stateColor = isStale
         ? 'text-muted'
-        : label === 'Monitoring Overload' || label === 'Cooling Hold'
+        : label === 'Monitoring Overload' || label === 'Increase Hold'
           ? 'text-accent'
           : STATE_COLORS[status.state] || 'text-muted'
     const StateIcon = isStale

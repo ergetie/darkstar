@@ -26,10 +26,10 @@ export function fuseStatusLabel(status: LoadBalancerStatusResponse, stale: boole
     if (stale) return 'Readings Stale'
     if (
         [...status.ev.map((ev) => ev.reason), status.battery?.reason, ...status.shed.map((load) => load.reason)].some(
-            (reason) => reason?.includes('heat must cool below 50%'),
+            (reason) => reason?.includes('relieved or heat is rising'),
         )
     )
-        return 'Cooling Hold'
+        return 'Increase Hold'
     if (status.state === 'idle' && Object.values(status.phase_heat_state ?? {}).includes('heating'))
         return 'Monitoring Overload'
     return null

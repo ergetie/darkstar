@@ -100,9 +100,7 @@ def test_remove_and_readd_does_not_resurrect_device_limits_or_pending_grants():
         LoadBalancingConfig(main_fuse_a=20, auto_include_devices=False, give_way_order=entries)
     )
     lb._ev_paused_at["car"] = now
-    lb._ev_reduced_at["car"] = now
     lb._battery_paused_at = now
-    lb._battery_reduced_at = now
     lb._ledger.grant("charger:car", {1: 5}, 5, 0, now)
     lb._ledger.grant("battery", {1: 5}, 5, 0, now)
     lb._awaiting[1] = now
@@ -113,9 +111,7 @@ def test_remove_and_readd_does_not_resurrect_device_limits_or_pending_grants():
         LoadBalancingConfig(main_fuse_a=20, auto_include_devices=False, give_way_order=entries), 15
     )
     assert lb._ev_paused_at == {}
-    assert lb._ev_reduced_at == {}
     assert lb._battery_paused_at is None
-    assert lb._battery_reduced_at is None
     assert lb._ledger.pending_a(1) == 0
     assert lb._awaiting == {}
     assert lb._fuse_model.heat(1) == heat

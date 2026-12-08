@@ -839,6 +839,32 @@ class TestPlannedSwitches:
         lb.tick(t, grid(6, 5, 5), fresh(t), [charger])
         assert lb._ledger.pending_a(2) >= 6
 
+    def test_phase_return_waits_while_relief_is_called_on_a_phase(self):
+        lb = make_lb()
+        lb._relief_trigger.hot = {2}
+        charger = EVBalancerInput(
+            "goe", [1], 6, 6, 6, 16, measured_a=6, return_to_phases=[1, 2, 3]
+        )
+        status = lb.tick(T0, grid(6, 5, 5), fresh(T0), [charger])
+        assert not status.ev_outputs[0].return_3p_requested
+        lb._relief_trigger.hot = set()
+        t = T0 + timedelta(seconds=5)
+        status = lb.tick(t, grid(6, 5, 5), fresh(t), [charger])
+        assert status.ev_outputs[0].return_3p_requested
+
+    def test_paused_battery_does_not_resume_while_relief_is_called(self):
+        lb = make_lb()
+        lb._battery_paused_at = T0
+        lb._relief_trigger.hot = {1}
+        for i in range(0, 40, 5):
+            t = T0 + timedelta(seconds=i)
+            out = lb.tick(t, grid(5), fresh(t), [battery(6000, 0)])
+        assert out.battery_output.cap_w == 0
+        lb._relief_trigger.hot = set()
+        t += timedelta(seconds=5)
+        out = lb.tick(t, grid(5), fresh(t), [battery(6000, 0)])
+        assert out.battery_output.cap_w > 0
+
     def test_battery_plan_decrease_clears_pending_increase(self):
         lb = make_lb()
         lb.tick(T0, grid(5), fresh(T0), [battery(6000, 3000)])
@@ -969,7 +995,7 @@ class TestSheddingProvenance:
         t = T0 + timedelta(seconds=5)
         status = lb.tick(t, grid(5), fresh(t), [load])
         assert status.shed_outputs[0].actively_shedding
-        assert "heat must cool" in status.shed_outputs[0].reason
+        assert "relieved or heat is rising" in status.shed_outputs[0].reason
         lb._relief_trigger.hot.clear()
         lower = ShedLoadInput(
             "lower", "custom_entity", [1], power_w=2300, power_source="configured", min_off_s=300

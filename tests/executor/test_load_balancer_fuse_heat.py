@@ -11,6 +11,7 @@ from executor.load_balancer import (
     LoadBalancer,
     ShedLoadInput,
 )
+from tests.executor.fake_relief import InstantRelief
 
 T0 = datetime(2026, 1, 1)
 
@@ -81,7 +82,7 @@ def test_urgent_cut_and_one_cut_per_fresh_sample():
 @pytest.mark.parametrize(
     "min_off,room_current,restore", [(0, 5, True), (300, 5, False), (0, 16, False)]
 )
-def test_water_heater_needs_all_phases_cooled_room_and_off_time(min_off, room_current, restore):
+def test_water_heater_needs_room_and_off_time_but_no_heat_level(min_off, room_current, restore):
     lb = balancer(resume_delay_s=0)
     tank = ShedLoadInput(
         "tank",
@@ -94,25 +95,42 @@ def test_water_heater_needs_all_phases_cooled_room_and_off_time(min_off, room_cu
     for second in (0, 60, 120, 180, 240):
         status = tick(lb, second, 30, [tank])
     assert status.shed_outputs[0].shed
-    assert tick(lb, 250, 5, [tank]).shed_outputs[0].shed  # hot L3 blocks all-phase restore
-    status = tick(lb, 340, room_current, [tank])
+    # Heat is still high, but it is falling and no relief is called: no heat level gate.
+    assert lb._fuse_model.heat(3) > 0.5
+    status = tick(lb, 250, room_current, [tank])
     assert status.shed_outputs[0].shed is not restore
     if restore:
         assert lb._ledger.pending_a(3) > 0
 
 
-def test_battery_heat_cut_ignores_lagging_measurement_and_raise_waits_for_cooling():
+def test_water_heater_is_not_restored_while_relief_is_called_or_heat_rises():
+    lb = balancer(resume_delay_s=0)
+    tank = ShedLoadInput(
+        "tank", "water_heater", [3], power_w=1000, power_source="configured", min_off_s=0
+    )
+    for second in (0, 60, 120, 180, 240):
+        tick(lb, second, 30, [tank])
+    # 1.5x again: relief is called on L3, the heater stays off despite room on paper.
+    status = tick(lb, 250, 30, [tank])
+    assert status.shed_outputs[0].shed
+
+
+def test_battery_heat_cut_ignores_lagging_measurement_and_raise_follows_relief():
     lb = balancer()
     for second in (0, 60, 120, 180):
         assert tick(lb, second, 30, [battery(measured=100)]).battery_output.cap_w == 10000
     status = tick(lb, 240, 30, [battery(measured=100)])
     cap = status.battery_output.cap_w
     assert cap == pytest.approx(10000 - 13 * 230 * 3)
-    assert tick(lb, 250, 5, [battery(cap, measured=cap)]).battery_output.cap_w == cap
-    assert tick(lb, 340, 5, [battery(cap, measured=cap)]).battery_output.cap_w > cap
+    # Relief still called (reading above the margin): no raise.
+    held = tick(lb, 250, 30, [battery(cap, measured=cap)]).battery_output
+    assert held.cap_w <= cap
+    # Heat is high but falling and no relief is called: raise at once.
+    assert lb._fuse_model.heat(3) > 0.5
+    assert tick(lb, 260, 5, [battery(cap, measured=cap)]).battery_output.cap_w > cap
 
 
-def test_ev_ramp_waits_for_cooling_then_obeys_room_and_step_limit():
+def test_ev_ramp_follows_relief_then_obeys_room_and_step_limit():
     lb = balancer()
     charging = EVBalancerInput("car", [1, 2, 3], 24, 32, min_current_a=6, max_current_a=32)
     for second in (0, 60, 120, 180):
@@ -120,12 +138,42 @@ def test_ev_ramp_waits_for_cooling_then_obeys_room_and_step_limit():
     cut = tick(lb, 240, 30, [charging]).ev_outputs[0]
     assert cut.target_a == 11
     charging.current_setpoint_a = 11
-    assert tick(lb, 250, 5, [charging]).ev_outputs[0].target_a == 11
-    # Cooling alone cannot grant a step while the momentary target has no room.
+    # Still relieving (reading far above the margin): no raise.
+    assert tick(lb, 250, 30, [charging]).ev_outputs[0].target_a <= 11
+    # The room gate alone still blocks a step without room.
     assert tick(lb, 340, 17, [charging]).ev_outputs[0].target_a == 11
-    assert lb._fuse_model.cooled([1, 2, 3])
+    assert lb._fuse_model.heat(3) > 0.5  # no heat level gate
     raised = tick(lb, 350, 5, [charging]).ev_outputs[0]
     assert raised.target_a == 11 + lb.config.increase_step_a
+
+
+def test_ev_ramps_with_hot_phase_below_the_rating_within_room_gate():
+    lb = balancer(target_margin_percent=100)
+    charging = EVBalancerInput("car", [1, 2, 3], 6, 16, min_current_a=6, max_current_a=16)
+    lb._fuse_model._heat[3] = 0.75
+    status = tick(lb, 0, 19, [charging])
+    assert lb._fuse_model.heat(3) == 0.75
+    assert status.ev_outputs[0].target_a == 6 + lb.config.increase_step_a
+
+
+def test_ev_does_not_ramp_in_a_tick_where_heat_rose():
+    lb = balancer()
+    charging = EVBalancerInput("car", [1, 2, 3], 6, 16, min_current_a=6, max_current_a=16)
+    tick(lb, 0, 23, [charging])  # 1.15x is above the curve start, below the action heat
+    status = tick(lb, 10, 23, [charging])
+    assert lb._fuse_model.heat_state(3) == "heating"
+    assert status.ev_outputs[0].target_a == 6
+    assert "relieved or heat is rising" in status.ev_outputs[0].reason
+
+
+def test_renewed_overload_after_a_ramp_still_triggers_relief():
+    lb = balancer()
+    for second in (0, 60, 120, 180):
+        tick(lb, second, 30, [])
+    tick(lb, 190, 10, [])
+    for second in (200, 260, 320, 380, 440):
+        status = tick(lb, second, 30, [ev(16)])
+    assert status.ev_outputs[0].target_a is None or status.ev_outputs[0].target_a < 16
 
 
 def test_stale_fail_safes_freeze_heat_and_reset_on_runtime_config_change():
@@ -145,7 +193,7 @@ def test_stale_fail_safes_freeze_heat_and_reset_on_runtime_config_change():
     assert lb._fuse_model.interval_seconds == 5
 
 
-def test_paused_ev_refits_while_heat_is_still_above_half():
+def test_paused_ev_refits_while_heat_is_still_high():
     lb = balancer()
     for second in (0, 60, 120, 180, 240):
         status = tick(lb, second, 30, [ev(6)])
@@ -153,7 +201,7 @@ def test_paused_ev_refits_while_heat_is_still_above_half():
     tick(lb, 250, 5, [ev(None)])
     status = tick(lb, 260, 5, [ev(None)])
     assert status.ev_outputs[0].target_a >= 6
-    assert not lb._fuse_model.cooled([3])
+    assert lb._fuse_model.heat(3) > 0.5
 
 
 def test_paused_battery_refits_at_minimum_while_hot():
@@ -168,7 +216,7 @@ def test_paused_battery_refits_at_minimum_while_hot():
     tick(lb, 250, 5, [paused])
     status = tick(lb, 260, 5, [paused])
     assert status.battery_output.cap_w == 1000
-    assert not lb._fuse_model.cooled([3])
+    assert lb._fuse_model.heat(3) > 0.5
 
 
 def test_heat_state_and_evaluation_time_follow_model_into_status_and_trace():
@@ -186,17 +234,20 @@ def test_heat_state_and_evaluation_time_follow_model_into_status_and_trace():
 
 
 @pytest.mark.parametrize("min_off,show_heat_reason", [(0, True), (300, False)])
-def test_shed_restore_explains_heat_hold_only_after_off_timer(min_off, show_heat_reason):
-    lb = balancer(resume_delay_s=0)
+def test_shed_restore_explains_hold_only_after_off_timer(min_off, show_heat_reason):
+    cfg = LoadBalancingConfig(enabled=True, main_fuse_a=20, ramp_up_window_s=0, resume_delay_s=0)
+    trigger = InstantRelief(cfg)
+    lb = LoadBalancer(cfg, relief_trigger=trigger, interval_seconds=15)
     tank = ShedLoadInput(
         "tank", "water_heater", [3], power_w=1000, power_source="configured", min_off_s=min_off
     )
-    for second in (0, 60, 120, 180, 240):
-        tick(lb, second, 30, [tank])
-    status = tick(lb, 250, 5, [tank])
+    assert tick(lb, 0, 30, [tank]).shed_outputs[0].shed
+    trigger.hot = {3}
+    status = tick(lb, 10, 5, [tank])
     assert status.shed_outputs[0].shed
-    assert ("heat must cool below 50%" in status.shed_outputs[0].reason) is show_heat_reason
+    assert ("relieved or heat is rising" in status.shed_outputs[0].reason) is show_heat_reason
     if show_heat_reason:
-        status = tick(lb, 340, 5, [tank])
+        trigger.hot = set()
+        status = tick(lb, 20, 5, [tank])
         assert not status.shed_outputs[0].shed
-        assert "heat must cool below 50%" not in status.shed_outputs[0].reason
+        assert "relieved or heat is rising" not in status.shed_outputs[0].reason

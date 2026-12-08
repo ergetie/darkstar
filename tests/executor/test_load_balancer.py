@@ -740,9 +740,9 @@ class TestInterleavedGiveWayOrder:
 
 
 class TestRampUpHoldOffAfterReduction:
-    """ev-planned-phase-switching 5.3: no raise for ramp_up_window_s after a
-    setpoint reduction, so the averaged window first flushes the pre-spike
-    samples (2026-09-27 12:39–12:40 sawtooth)."""
+    """No raise while the averaged window still holds pre-spike samples and relief
+    is called (2026-09-27 12:39–12:40 sawtooth); the hold comes from the room gate
+    and the relief trigger, not from a time-based hold-off."""
 
     REDUCED_AT = datetime(2026, 9, 27, 12, 39, 20)
 
@@ -812,19 +812,3 @@ class TestRampUpHoldOffAfterReduction:
         # fresh sample reduces again, never held by the ramp-up hold-off.
         out = self._tick(lb, self.REDUCED_AT + timedelta(seconds=15), 8, 13.0)  # L3 = 21 A
         assert out.target_a == 7
-
-    def test_plan_end_clears_hold_off(self):
-        lb = self._lb()
-        self._reduce(lb)
-        ev = EVBalancerInput("goe", [1, 2, 3], 8, None, min_current_a=6, max_current_a=16)
-        t = self.REDUCED_AT + timedelta(seconds=5)
-        lb.tick(t, {1: 10.0, 2: 10.0, 3: 10.0}, fresh_ts(1, 2, 3, at=t), [ev])
-        assert "goe" not in lb._ev_reduced_at
-
-    def test_pause_clears_hold_off(self):
-        lb = self._lb()
-        self._reduce(lb)
-        t = self.REDUCED_AT + timedelta(seconds=15)
-        out = self._tick(lb, t, 8, 20.0)  # L3 = 28 A, above the severe line
-        assert out.state == "paused"
-        assert "goe" not in lb._ev_reduced_at
