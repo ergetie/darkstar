@@ -8,6 +8,7 @@ Migrated from backend/kepler/solver.py during Rev K13 modularization.
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -1062,6 +1063,10 @@ class KeplerSolver:
                     cursor = local_timezone.localize(cursor)
                 if end.tzinfo is None:
                     end = local_timezone.localize(end)
+                if t == 0 and input_data.first_slot_remaining_h is not None:
+                    # Slot 0 is planned over its remaining time only; the elapsed
+                    # part is already in heated_today, so credit just the rest.
+                    cursor = max(cursor, end - timedelta(hours=slot_hours[0]))
                 while cursor < end:
                     bucket_start, bucket_end = water_quota_window(
                         cursor, defer_hours, local_timezone
