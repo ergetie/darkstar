@@ -70,6 +70,33 @@
     --color-phase-l3: 190 24 93;
     /* #BE185D */
 
+    /* Power Flow telemetry tones (AA contrast on light #EFEFEF surface) */
+    --color-pf-solar: 176 116 8;
+    --color-pf-solar-dim: 222 214 198;
+    --color-pf-solar-sub: 138 92 10;
+    --color-pf-battery: 22 138 62;
+    --color-pf-battery-dim: 202 222 208;
+    --color-pf-battery-marker: 15 102 44;
+    --color-pf-conduit-battery: 22 138 62;
+    --color-pf-glow-battery: 22 138 62;
+    --color-pf-house: 8 134 156;
+    --color-pf-house-dim: 200 220 224;
+    --color-pf-water: 30 112 176;
+    --color-pf-water-dim: 200 216 228;
+    --color-pf-ev: 109 40 217;
+    --color-pf-ev-dim: 214 206 230;
+    --color-pf-grid: 71 85 105;
+    --color-pf-grid-dim: 210 214 218;
+    --color-pf-ok: 22 138 62;
+    --color-pf-sep: 134 142 148;
+    --color-pf-idle-title: 102 110 116;
+    --color-pf-idle-val: 92 100 106;
+    --color-pf-idle-status: 112 120 126;
+    --color-pf-bracket-idle: 184 190 196;
+    --color-pf-bracket-grid: 156 164 172;
+    --color-pf-led-idle: 214 218 222;
+    --color-pf-bus: 190 196 202;
+
     --shadow-float: 0 4px 40px rgba(0, 0, 0, 0.08);
     --shadow-section: 0 8px 60px rgba(0, 0, 0, 0.15);
     --shadow-inset1: inset 0 0 0 1px rgba(0, 0, 0, 0.04);
@@ -176,6 +203,33 @@
     /* #C084FC */
     --color-phase-l3: 244 114 182;
     /* #F472B6 */
+
+    /* Power Flow telemetry tones (industrial schematic palette) */
+    --color-pf-solar: 230 168 46;
+    --color-pf-solar-dim: 41 34 22;
+    --color-pf-solar-sub: 184 134 37;
+    --color-pf-battery: 140 230 57;
+    --color-pf-battery-dim: 29 41 24;
+    --color-pf-battery-marker: 196 255 138;
+    --color-pf-conduit-battery: 66 245 120;
+    --color-pf-glow-battery: 56 232 108;
+    --color-pf-house: 34 211 238;
+    --color-pf-house-dim: 22 38 41;
+    --color-pf-water: 78 168 222;
+    --color-pf-water-dim: 22 35 46;
+    --color-pf-ev: 167 139 250;
+    --color-pf-ev-dim: 34 27 48;
+    --color-pf-grid: 148 163 184;
+    --color-pf-grid-dim: 30 34 36;
+    --color-pf-ok: 56 232 108;
+    --color-pf-sep: 82 90 93;
+    --color-pf-idle-title: 122 130 133;
+    --color-pf-idle-val: 142 150 153;
+    --color-pf-idle-status: 100 108 112;
+    --color-pf-bracket-idle: 66 72 75;
+    --color-pf-bracket-grid: 85 92 95;
+    --color-pf-led-idle: 30 34 36;
+    --color-pf-bus: 34 38 40;
 
     --shadow-float: 0 4px 0px rgba(0, 0, 0, 0.3);
     --shadow-section: 0 8px 60px rgba(0, 0, 0, 0.7);
@@ -1346,7 +1400,31 @@ body::before {
         animation: flow 0.5s linear infinite;
     }
 
-    @keyframes flow-dot {
+    .pf-glow {
+        display: none;
+    }
+
+    .dark .pf-glow {
+        display: inline;
+    }
+
+    .pf-ambient {
+        display: none;
+    }
+
+    .dark .pf-ambient {
+        display: block;
+    }
+
+    .dark .pf-led-lit {
+        box-shadow: 0 0 6px var(--pf-led-glow, transparent);
+    }
+
+    .dark .pf-led-marker {
+        box-shadow: 0 0 4px var(--pf-led-glow, transparent);
+    }
+
+    @keyframes pf-flow-dot {
         0% {
             offset-distance: 0%;
             opacity: 0;
@@ -1354,12 +1432,12 @@ body::before {
 
         8% {
             offset-distance: 0%;
-            opacity: 0.88;
+            opacity: 0.96;
         }
 
         92% {
             offset-distance: 100%;
-            opacity: 0.88;
+            opacity: 0.96;
         }
 
         100% {
@@ -1368,9 +1446,52 @@ body::before {
         }
     }
 
-    .flow-dot {
+    @keyframes pf-conduit-breath {
+        0%,
+        100% {
+            opacity: 0.9;
+        }
+
+        50% {
+            opacity: 1;
+        }
+    }
+
+    @keyframes pf-led-breath {
+        0%,
+        100% {
+            filter: brightness(0.97);
+        }
+
+        50% {
+            filter: brightness(1.13);
+        }
+    }
+
+    .pf-flow-dot {
         offset-distance: 0%;
-        animation: flow-dot var(--flow-dur, 2s) linear var(--flow-delay, 0s) infinite;
+        animation: pf-flow-dot var(--pf-flow-dur, 2s) linear var(--pf-flow-delay, 0s) infinite;
+    }
+
+    .pf-conduit-pulse {
+        animation: pf-conduit-breath 3.2s ease-in-out infinite;
+    }
+
+    .pf-led-breathe {
+        animation: pf-led-breath 3.4s ease-in-out infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .pf-flow-dot {
+            animation-play-state: paused;
+        }
+
+        .pf-conduit-pulse,
+        .pf-led-breathe {
+            animation: none;
+            opacity: 1;
+            filter: none;
+        }
     }
 
     /* ========== SYSTEM ALERT (sticky top) ========== */

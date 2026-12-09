@@ -74,9 +74,9 @@ export default function PowerFlowTabs({ data, systemConfig }: PowerFlowTabsProps
     const showWarningDot = !!status && INTERVENING_STATES.has(status.state) && effectiveTab !== 'lb'
 
     return (
-        <Card className="h-full flex flex-col overflow-hidden">
+        <Card className="relative h-full flex flex-col overflow-hidden">
             {lbAvailable && (
-                <div className="flex items-center justify-end p-2 pb-0">
+                <div className="relative z-10 flex items-center justify-end p-2 pb-0">
                     <div className="flex items-center bg-surface-elevated rounded-lg p-0.5 text-[10px] font-medium border border-line/20">
                         <button
                             onClick={() => handleTabChange('flow')}
@@ -104,7 +104,7 @@ export default function PowerFlowTabs({ data, systemConfig }: PowerFlowTabsProps
                     </div>
                 </div>
             )}
-            <div className="flex-1 flex items-center justify-center overflow-hidden">
+            <div className="flex-1 min-h-0 flex items-center justify-center">
                 {effectiveTab === 'flow' ? (
                     <PowerFlowCard data={data} systemConfig={systemConfig} />
                 ) : (

@@ -25,7 +25,7 @@ describe('PowerFlowCard EV node icon colour', () => {
         const { sub, icon } = renderWithEv({ id: 'ev1', name: 'Car', kw: 0, soc: 49, pluggedIn: true })
         expect(sub).toHaveAttribute('data-ev-state', 'plugged')
         expect(icon).toHaveAttribute('stroke', 'rgb(var(--color-good))')
-        expect(sub.closest('g[opacity]')).toHaveAttribute('opacity', '1')
+        expect(sub.closest('[data-dimmed]')).toHaveAttribute('data-dimmed', 'false')
     })
 
     it('charging: EV violet lightning', () => {
@@ -36,6 +36,6 @@ describe('PowerFlowCard EV node icon colour', () => {
     it('away: muted', () => {
         const { icon } = renderWithEv({ id: 'ev1', name: 'Car', kw: 0, soc: null, pluggedIn: false })
         expect(icon).toHaveAttribute('stroke', 'rgb(var(--color-muted))')
-        expect(screen.getByTestId('ev-node-sub').closest('g[opacity]')).toHaveAttribute('opacity', '0.45')
+        expect(screen.getByTestId('ev-node-sub').closest('[data-dimmed]')).toHaveAttribute('data-dimmed', 'true')
     })
 })

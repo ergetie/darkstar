@@ -17,8 +17,10 @@ import QuickAction, { QuickActionChips, QuickActionSection } from '../components
 import CostSeriesChart from '../components/CostSeriesChart'
 import LoadBalancerCompactView from '../components/LoadBalancerCompactView'
 import LoadBalancerPanel from '../components/LoadBalancerPanel'
+import PowerFlowCard from '../components/PowerFlowCard'
+import type { PowerFlowData } from '../components/PowerFlowRegistry'
 import { panelFixtures } from '../lib/loadBalancerFixtures'
-import type { GiveWayOrderEntry, LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
+import type { ConfigResponse, GiveWayOrderEntry, LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
 import { displayTimeZone } from '../lib/timezone'
 import type { CostSeriesResponse, GridOnlyComparison } from '../lib/api'
 import { BatteryCharging, Flame } from 'lucide-react'
@@ -936,177 +938,133 @@ export default function DesignSystem() {
             </section>
 
             {/* Power Flow Visualization */}
-            <section>
-                <h2 className="text-2xl font-semibold text-text mb-4">⚡ Power Flow Visualization</h2>
-                <p className="text-muted text-sm mb-4">
-                    Animated energy flow between sources and loads (inspired by power-flow-card-plus).
-                </p>
-                <div className="bg-surface rounded-ds-lg p-8 shadow-float">
-                    <svg viewBox="0 0 400 300" className="w-full max-w-lg mx-auto">
-                        {/* Flow lines with animation */}
-                        <g
-                            className="power-flow-line"
-                            style={{ stroke: 'rgb(var(--color-accent))', strokeWidth: 3, fill: 'none' }}
-                        >
-                            <path d="M100,50 L200,150" />
-                        </g>
-                        <g
-                            className="power-flow-line"
-                            style={{
-                                stroke: 'rgb(var(--color-good))',
-                                strokeWidth: 3,
-                                fill: 'none',
-                                animationDelay: '0.25s',
-                            }}
-                        >
-                            <path d="M200,150 L200,250" />
-                        </g>
-                        <g
-                            className="power-flow-line"
-                            style={{
-                                stroke: 'rgb(var(--color-house))',
-                                strokeWidth: 3,
-                                fill: 'none',
-                                animationDelay: '0.5s',
-                            }}
-                        >
-                            <path d="M200,150 L300,150" />
-                        </g>
-                        <g
-                            style={{
-                                stroke: 'rgb(var(--color-grid))',
-                                strokeWidth: 3,
-                                fill: 'none',
-                                strokeDasharray: '5 5',
-                            }}
-                        >
-                            <path d="M100,250 L200,150" />
-                        </g>
-
-                        {/* Solar node */}
-                        <g transform="translate(100, 50)">
-                            <circle
-                                r="35"
-                                fill="rgb(var(--color-surface))"
-                                stroke="rgb(var(--color-accent))"
-                                strokeWidth="3"
-                                className="animate-glow"
-                            />
-                            <text y="5" textAnchor="middle" fill="rgb(var(--color-accent))" fontSize="24">
-                                ☀️
-                            </text>
-                            <text
-                                y="55"
-                                textAnchor="middle"
-                                fill="rgb(var(--color-text))"
-                                fontSize="11"
-                                fontWeight="600"
-                            >
-                                4.2 kW
-                            </text>
-                            <text y="70" textAnchor="middle" fill="rgb(var(--color-muted))" fontSize="9">
-                                Solar
-                            </text>
-                        </g>
-
-                        {/* Home node (center) */}
-                        <g transform="translate(200, 150)">
-                            <circle
-                                r="40"
-                                fill="rgb(var(--color-surface))"
-                                stroke="rgb(var(--color-house))"
-                                strokeWidth="3"
-                            />
-                            <text y="5" textAnchor="middle" fill="rgb(var(--color-house))" fontSize="24">
-                                🏠
-                            </text>
-                            <text
-                                y="-50"
-                                textAnchor="middle"
-                                fill="rgb(var(--color-text))"
-                                fontSize="11"
-                                fontWeight="600"
-                            >
-                                3.1 kW
-                            </text>
-                        </g>
-
-                        {/* Battery node */}
-                        <g transform="translate(200, 250)">
-                            <circle
-                                r="35"
-                                fill="rgb(var(--color-surface))"
-                                stroke="rgb(var(--color-good))"
-                                strokeWidth="3"
-                            />
-                            <text y="5" textAnchor="middle" fill="rgb(var(--color-good))" fontSize="24">
-                                🔋
-                            </text>
-                            <text
-                                y="55"
-                                textAnchor="middle"
-                                fill="rgb(var(--color-text))"
-                                fontSize="11"
-                                fontWeight="600"
-                            >
-                                85%
-                            </text>
-                            <text y="70" textAnchor="middle" fill="rgb(var(--color-muted))" fontSize="9">
-                                +0.6 kW
-                            </text>
-                        </g>
-
-                        {/* Grid node */}
-                        <g transform="translate(100, 250)">
-                            <circle
-                                r="35"
-                                fill="rgb(var(--color-surface))"
-                                stroke="rgb(var(--color-grid))"
-                                strokeWidth="3"
-                            />
-                            <text y="5" textAnchor="middle" fill="rgb(var(--color-grid))" fontSize="24">
-                                ⚡
-                            </text>
-                            <text
-                                y="55"
-                                textAnchor="middle"
-                                fill="rgb(var(--color-text))"
-                                fontSize="11"
-                                fontWeight="600"
-                            >
-                                0 W
-                            </text>
-                            <text y="70" textAnchor="middle" fill="rgb(var(--color-muted))" fontSize="9">
-                                Grid
-                            </text>
-                        </g>
-
-                        {/* Water heater node */}
-                        <g transform="translate(300, 150)">
-                            <circle
-                                r="30"
-                                fill="rgb(var(--color-surface))"
-                                stroke="rgb(var(--color-water))"
-                                strokeWidth="3"
-                            />
-                            <text y="5" textAnchor="middle" fill="rgb(var(--color-water))" fontSize="20">
-                                💧
-                            </text>
-                            <text
-                                y="50"
-                                textAnchor="middle"
-                                fill="rgb(var(--color-text))"
-                                fontSize="11"
-                                fontWeight="600"
-                            >
-                                0.5 kW
-                            </text>
-                            <text y="65" textAnchor="middle" fill="rgb(var(--color-muted))" fontSize="9">
-                                Water
-                            </text>
-                        </g>
-                    </svg>
+            <section className="space-y-4">
+                <div>
+                    <h2 className="text-2xl font-semibold text-text mb-1">⚡ Power Flow Visualization</h2>
+                    <p className="text-muted text-sm">
+                        Industrial telemetry schematic with C-brackets, 16-cell LED bars, unified bus, and animated flow
+                        dots.
+                    </p>
                 </div>
+
+                {(() => {
+                    const showcaseConfig = {
+                        system: {
+                            has_solar: true,
+                            has_battery: true,
+                            has_water_heater: true,
+                            has_ev_charger: true,
+                            solar_arrays: [{ name: 'Main Array', kwp: 6.0 }],
+                            grid: { max_power_kw: 12.0, nominal_voltage_v: 230 },
+                        },
+                        water_heaters: [{ id: 'main_tank', name: 'Main Tank', enabled: true, power_kw: 3.0 }],
+                        ev_chargers: [
+                            {
+                                id: 'ev1',
+                                name: 'Tesla Model Y',
+                                enabled: true,
+                                rated_power_kw: 11.0,
+                                battery_capacity_kwh: 75,
+                                min_soc_percent: 10,
+                                target_soc_percent: 80,
+                                sensor: '',
+                                type: 'current',
+                                max_current_a: 16,
+                                phases: [1, 2, 3],
+                            },
+                        ],
+                    } as unknown as ConfigResponse
+
+                    const batteryDischargeData: PowerFlowData = {
+                        solar: { kw: 0.1, todayKwh: 0.1 },
+                        battery: { kw: 2.9, soc: 52 },
+                        grid: { kw: 0.0, importKwh: 42.1 },
+                        house: { kw: 2.9, todayKwh: 22.9 },
+                        water: { kw: 0.0 },
+                        ev: { kw: 0.0 },
+                        evPluggedIn: true,
+                        evChargers: [{ id: 'ev1', name: 'Tesla Model Y', kw: 0.0, soc: 69, pluggedIn: true }],
+                    }
+
+                    const bentoScenarios: { title: string; subtitle: string; data: PowerFlowData }[] = [
+                        {
+                            title: 'Battery Discharge → House (Bento Width)',
+                            subtitle: '2.9 kW discharge from battery to base load with EV connected idle',
+                            data: batteryDischargeData,
+                        },
+                        {
+                            title: 'Sunny PV Surplus',
+                            subtitle: '5.4 kW PV feeding House, charging Battery (-2.2 kW), exporting Grid (-1.8 kW)',
+                            data: {
+                                solar: { kw: 5.4, todayKwh: 18.7 },
+                                battery: { kw: -2.2, soc: 68 },
+                                grid: { kw: -1.8, exportKwh: 6.4 },
+                                house: { kw: 1.4, todayKwh: 11.2 },
+                                water: { kw: 0.0 },
+                                ev: { kw: 0.0 },
+                                evPluggedIn: false,
+                                evChargers: [{ id: 'ev1', name: 'Tesla Model Y', kw: 0.0, soc: 69, pluggedIn: false }],
+                            },
+                        },
+                        {
+                            title: 'Grid Import + EV Charging + Water Heating',
+                            subtitle: '9.8 kW grid import driving House, Water Heater, and active EV charge',
+                            data: {
+                                solar: { kw: 0.0, todayKwh: 4.1 },
+                                battery: { kw: 0.0, soc: 24 },
+                                grid: { kw: 9.8, importKwh: 28.5 },
+                                house: { kw: 1.6, todayKwh: 19.4 },
+                                water: { kw: 2.2, todayKwh: 4.8 },
+                                ev: { kw: 6.0 },
+                                evPluggedIn: true,
+                                evChargers: [{ id: 'ev1', name: 'Tesla Model Y', kw: 6.0, soc: 49, pluggedIn: true }],
+                                evChargerStatuses: [
+                                    { id: 'ev1', name: 'Tesla Model Y', target_soc_percent: 80, manual_charge: null },
+                                ],
+                            },
+                        },
+                        {
+                            title: 'Idle / Standby',
+                            subtitle: 'Zero active power flow, battery holding 52%, EV unplugged away',
+                            data: {
+                                solar: { kw: 0.0, todayKwh: 0.0 },
+                                battery: { kw: 0.0, soc: 52 },
+                                grid: { kw: 0.0, importKwh: 12.3 },
+                                house: { kw: 0.0, todayKwh: 8.6 },
+                                water: { kw: 0.0 },
+                                ev: { kw: 0.0 },
+                                evPluggedIn: false,
+                                evChargers: [{ id: 'ev1', name: 'Tesla Model Y', kw: 0.0, soc: 69, pluggedIn: false }],
+                            },
+                        },
+                    ]
+
+                    return (
+                        <div className="space-y-6">
+                            <div className="relative overflow-hidden bg-surface rounded-ds-lg p-4 shadow-float max-w-[920px]">
+                                <div className="relative z-10 text-xs font-medium text-muted uppercase tracking-wider mb-3">
+                                    Wide Layout — Battery Discharge → House
+                                </div>
+                                <PowerFlowCard data={batteryDischargeData} systemConfig={showcaseConfig} />
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-[960px]">
+                                {bentoScenarios.map((scenario) => (
+                                    <div
+                                        key={scenario.title}
+                                        className="relative overflow-hidden bg-surface rounded-ds-lg p-3 shadow-float w-full max-w-[468px]"
+                                    >
+                                        <div className="relative z-10 mb-2 px-1">
+                                            <div className="text-xs font-semibold text-text">{scenario.title}</div>
+                                            <div className="text-[11px] text-muted">{scenario.subtitle}</div>
+                                        </div>
+                                        <PowerFlowCard data={scenario.data} systemConfig={showcaseConfig} />
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )
+                })()}
             </section>
 
             {/* Animation Examples */}

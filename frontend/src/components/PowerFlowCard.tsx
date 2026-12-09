@@ -1,16 +1,30 @@
 /**
  * PowerFlowCard.tsx
  *
- * Highway layout energy flow visualization.
- * Two rows of bracket nodes connected by a central bus line.
- * Flow dots animate from sources through the bus to loads.
+ * Industrial telemetry power-flow schematic.
+ * 2x3 module grid with C-shaped brackets, 16-cell discrete LED bars,
+ * unified central bus, active glowing conduits, and animated flow dots.
  */
 
-import { useMemo, useState, useCallback, useEffect } from 'react'
+import { useMemo, useState, useCallback, useEffect, useId, type CSSProperties } from 'react'
 import { NODE_REGISTRY, type PowerFlowData } from './PowerFlowRegistry'
 import type { ConfigResponse } from '../lib/api'
 import { Plug } from 'lucide-react'
-import { deriveEvNodeView, evTargetSoc, type EvLiveReading } from './evNodeView'
+import { deriveEvNodeView, evTargetSoc, type EvLiveReading, type EvNodeView } from './evNodeView'
+import { useElementWidth } from '../lib/useElementWidth'
+import {
+    LED_CELLS,
+    computeConduitGraph,
+    computeLedBar,
+    computePowerFlowLayout,
+    deriveModuleDisplay,
+    type FlowRoute,
+    type LayoutMode,
+    type ModuleBox,
+    type ModuleDisplay,
+    type ModuleId,
+    type SourceTone,
+} from '../lib/powerFlowGeometry'
 
 interface PowerFlowCardProps {
     data: PowerFlowData
@@ -24,49 +38,95 @@ interface Entity {
 }
 
 // =============================================================================
-// CONSTANTS
+// CONSTANTS & TOKEN MAPPINGS
 // =============================================================================
 
 const COLORS: Record<string, string> = {
-    solar: 'rgb(var(--color-accent))',
-    battery: 'rgb(var(--color-good))',
-    grid: 'rgb(var(--color-grid))',
-    house: 'rgb(var(--color-house))',
-    water: 'rgb(var(--color-water))',
-    ev: 'rgb(var(--color-ai))',
+    solar: 'rgb(var(--color-pf-solar))',
+    battery: 'rgb(var(--color-pf-battery))',
+    grid: 'rgb(var(--color-pf-grid))',
+    house: 'rgb(var(--color-pf-house))',
+    water: 'rgb(var(--color-pf-water))',
+    ev: 'rgb(var(--color-pf-ev))',
 }
 
-const TEXT = 'rgb(var(--color-text))'
-const SURFACE = 'rgb(var(--color-surface))'
 const MUTED = 'rgb(var(--color-muted))'
-// EV node state icon colours: charging = EV violet, plugged in = green (as in the EV popup).
+
 const EV_ICON_COLORS: Partial<Record<'charging' | 'plugged' | 'unplugged', string>> = {
     charging: 'rgb(var(--color-ai))',
     plugged: 'rgb(var(--color-good))',
 }
-const MONO = 'JetBrains Mono, monospace'
-// Approximate glyph advance of the 9px monospace sub-line, for centring icon + text.
-const EV_SUB_CHAR_W = 5.4
+
+const TONE_CONDUIT_COLORS: Record<SourceTone, { core: string; glow: string; ambient: string }> = {
+    battery: {
+        core: 'rgb(var(--color-pf-conduit-battery))',
+        glow: 'rgb(var(--color-pf-glow-battery))',
+        ambient: 'rgb(var(--color-pf-glow-battery) / 0.075)',
+    },
+    solar: {
+        core: 'rgb(var(--color-pf-solar))',
+        glow: 'rgb(var(--color-pf-solar))',
+        ambient: 'rgb(var(--color-pf-solar) / 0.075)',
+    },
+    grid: {
+        core: 'rgb(var(--color-pf-grid))',
+        glow: 'rgb(var(--color-pf-grid))',
+        ambient: 'rgb(var(--color-pf-grid) / 0.06)',
+    },
+}
+
+const MODULE_PALETTE: Record<ModuleId, { core: string; dim: string; glow: string }> = {
+    solar: {
+        core: 'rgb(var(--color-pf-solar))',
+        dim: 'rgb(var(--color-pf-solar-dim))',
+        glow: 'rgb(var(--color-pf-solar) / 0.32)',
+    },
+    battery: {
+        core: 'rgb(var(--color-pf-battery))',
+        dim: 'rgb(var(--color-pf-battery-dim))',
+        glow: 'rgb(var(--color-pf-battery) / 0.35)',
+    },
+    grid: {
+        core: 'rgb(var(--color-pf-grid))',
+        dim: 'rgb(var(--color-pf-grid-dim))',
+        glow: 'rgb(var(--color-pf-grid) / 0.25)',
+    },
+    house: {
+        core: 'rgb(var(--color-pf-house))',
+        dim: 'rgb(var(--color-pf-house-dim))',
+        glow: 'rgb(var(--color-pf-house) / 0.35)',
+    },
+    water: {
+        core: 'rgb(var(--color-pf-water))',
+        dim: 'rgb(var(--color-pf-water-dim))',
+        glow: 'rgb(var(--color-pf-water) / 0.32)',
+    },
+    ev: {
+        core: 'rgb(var(--color-pf-ev))',
+        dim: 'rgb(var(--color-pf-ev-dim))',
+        glow: 'rgb(var(--color-pf-ev) / 0.35)',
+    },
+}
+
+const DOT_RADII: Record<LayoutMode, { core: number; halo: number }> = {
+    wide: { core: 4.0, halo: 5.5 },
+    bento: { core: 3.4, halo: 4.8 },
+    compact: { core: 2.8, halo: 4.0 },
+}
 
 const TOP_ORDER = ['solar', 'battery', 'grid'] as const
 const BOT_ORDER = ['house', 'water', 'ev'] as const
 
-const W = 400,
-    H = 180
+// Legacy layout constants kept for pure helper backward compatibility
+const W = 400
 const PAD_X = 12
 const SPAN = W - 2 * PAD_X
-const B_W = 40,
-    B_H = 20,
-    B_SIZE = 10,
-    B_R = 4
-const CORNER_R = 6
-// Anchored independently of H so the extra bottom whitespace doesn't shift the bus/rows.
-const BUS_Y = 80
-const TOP_CY = 32,
-    BOT_CY = 128
+const B_H = 20
+const TOP_CY = 32
+const BOT_CY = 128
 
 // =============================================================================
-// PURE HELPERS (module-level — no closure over component state)
+// PURE HELPERS (exported and tested directly)
 // =============================================================================
 
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
@@ -128,42 +188,348 @@ export function partitionFlow(data: PowerFlowData, enabledIds: Set<string>): { s
 }
 
 // =============================================================================
-// FLOW DOTS — CSS offset-path animation (GPU-composited, no SMIL)
+// ANIMATED FLOW DOTS — CSS offset-path (GPU-composited, smooth rounded turns)
 // =============================================================================
 
-function FlowDots({
-    waypoints,
-    color,
-    power,
-    dotCount = 3,
+function FlowRouteDots({
+    routes,
+    mode,
+    glowFilterId,
 }: {
-    waypoints: { x: number; y: number }[]
-    color: string
-    power: number
-    dotCount?: number
+    routes: readonly FlowRoute[]
+    mode: LayoutMode
+    glowFilterId: string
 }) {
-    const speed = Math.min(power * 0.2, 1.5)
-    const duration = Math.max(2.8 - speed, 0.7)
-    const pathD = toPathD(waypoints)
+    if (routes.length === 0) return null
+    const radii = DOT_RADII[mode]
 
     return (
-        <>
-            {Array.from({ length: dotCount }, (_, i) => (
-                <circle
-                    key={i}
-                    r={3}
-                    fill={color}
-                    className="flow-dot"
-                    style={
-                        {
-                            offsetPath: `path('${pathD}')`,
-                            '--flow-dur': `${duration}s`,
-                            '--flow-delay': `${-(i / dotCount) * duration}s`,
-                        } as React.CSSProperties
-                    }
-                />
-            ))}
-        </>
+        <g className="pointer-events-none" aria-hidden="true">
+            {routes.map((route) => {
+                const toneColors = TONE_CONDUIT_COLORS[route.tone]
+                const dotCount = route.isVertical ? 2 : Math.max(2, Math.min(4, Math.round(route.kw * 0.85) + 1))
+                const speed = Math.min(route.kw * 0.22, 1.5)
+                const duration = Math.max(2.6 - speed, 0.85)
+
+                return Array.from({ length: dotCount }, (_, i) => {
+                    const dotStyle = {
+                        offsetPath: `path('${route.pathD}')`,
+                        '--pf-flow-dur': `${duration}s`,
+                        '--pf-flow-delay': `${-(i / dotCount) * duration}s`,
+                    } as CSSProperties
+
+                    return (
+                        <g key={`${route.key}-${i}`}>
+                            <circle
+                                r={radii.halo}
+                                fill={toneColors.glow}
+                                opacity={0.45}
+                                filter={`url(#${glowFilterId})`}
+                                className="pf-glow pf-flow-dot"
+                                style={dotStyle}
+                            />
+                            <circle r={radii.core} fill={toneColors.core} className="pf-flow-dot" style={dotStyle} />
+                        </g>
+                    )
+                })
+            })}
+        </g>
+    )
+}
+
+// =============================================================================
+// TELEMETRY MODULE CARD
+// =============================================================================
+
+function TelemetryModule({
+    box,
+    display,
+    led,
+    mode,
+    bracketW,
+    bracketR,
+    evView,
+    interactive,
+    expanded,
+    onInteract,
+    onClose,
+}: {
+    box: ModuleBox
+    display: ModuleDisplay
+    led: ReturnType<typeof computeLedBar>
+    mode: LayoutMode
+    bracketW: number
+    bracketR: number
+    evView: EvNodeView | null
+    interactive: boolean
+    expanded: boolean
+    onInteract?: (e: React.MouseEvent | React.KeyboardEvent) => void
+    onClose?: () => void
+}) {
+    const palette = MODULE_PALETTE[display.id]
+    const active = display.isActive
+
+    const bracketColor = active
+        ? palette.core
+        : display.id === 'grid'
+          ? 'rgb(var(--color-pf-bracket-grid))'
+          : 'rgb(var(--color-pf-bracket-idle))'
+
+    const titleColor = active ? palette.core : 'rgb(var(--color-pf-idle-title))'
+    const titleSepColor = active ? 'rgb(var(--color-pf-sep))' : 'rgb(var(--color-pf-idle-title))'
+    const kwColor = active ? palette.core : 'rgb(var(--color-pf-idle-val))'
+
+    const secondaryColor =
+        display.id === 'ev' && evView
+            ? (EV_ICON_COLORS[evView.state] ?? 'rgb(var(--color-pf-idle-status))')
+            : active
+              ? palette.core
+              : 'rgb(var(--color-pf-idle-title))'
+
+    const statusLeftColor = active ? palette.core : 'rgb(var(--color-pf-idle-status))'
+    const statusRightColor = display.id === 'solar' && active ? 'rgb(var(--color-pf-solar-sub))' : statusLeftColor
+    const statusSepColor = display.id === 'solar' && active ? 'rgb(var(--color-pf-sep))' : statusLeftColor
+
+    const padding = mode === 'wide' ? '8px 13px 7px 13px' : mode === 'bento' ? '6px 8px 5px 8px' : '5px 6px 5px 6px'
+    const titleSize = mode === 'wide' ? 10.5 : mode === 'bento' ? 8.5 : 7.5
+    const titleTracking = mode === 'wide' ? '0.08em' : mode === 'bento' ? '0.04em' : '0.03em'
+    const kwSize = mode === 'wide' ? 18 : mode === 'bento' ? 13.5 : 11.5
+    const kwUnitSize = mode === 'wide' ? 14 : mode === 'bento' ? 10.5 : 8.5
+    const longSecondary = display.secondaryValue.length > 7
+    const secSize = mode === 'wide' ? 11 : mode === 'bento' ? (longSecondary ? 7.5 : 9) : longSecondary ? 7 : 8
+    const ledH = mode === 'wide' ? 11 : mode === 'bento' ? 8.5 : 7.5
+    const ledGap = mode === 'wide' ? 3 : mode === 'bento' ? 2 : 1.5
+    const statusSize = mode === 'wide' ? 9 : mode === 'bento' ? 7.5 : 7
+    const statusTracking = mode === 'wide' ? '0.06em' : mode === 'bento' ? '0.04em' : '0.02em'
+    const iconSize = mode === 'wide' ? 9.5 : mode === 'bento' ? (longSecondary ? 7 : 8) : 7
+    const sepMargin = mode === 'wide' ? 'mx-1' : 'mx-0.5'
+
+    // Idle battery still renders its SoC bar softly so charge level remains readable without looking active
+    const idleBatterySoc = display.id === 'battery' && !active
+    const litColor = idleBatterySoc ? 'rgb(var(--color-pf-battery) / 0.35)' : palette.core
+    const dimColor = active ? palette.dim : 'rgb(var(--color-pf-led-idle))'
+    const markerColor = idleBatterySoc
+        ? 'rgb(var(--color-pf-battery-marker) / 0.5)'
+        : 'rgb(var(--color-pf-battery-marker))'
+
+    const EvIcon = evView?.icon
+
+    return (
+        <div
+            data-testid={`pf-node-${display.id}`}
+            data-active={active ? 'true' : 'false'}
+            data-dimmed={display.dimmed ? 'true' : 'false'}
+            role={interactive ? 'button' : undefined}
+            tabIndex={interactive ? 0 : undefined}
+            aria-expanded={interactive ? expanded : undefined}
+            aria-label={interactive ? 'Toggle EV charger details' : undefined}
+            onClick={interactive ? onInteract : undefined}
+            onKeyDown={
+                interactive
+                    ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              onInteract?.(e)
+                          } else if (e.key === 'Escape') {
+                              onClose?.()
+                          }
+                      }
+                    : undefined
+            }
+            className={`absolute select-none font-mono ${interactive ? 'cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-ds-sm' : ''}`}
+            style={{
+                left: `${box.x}px`,
+                top: `${box.y}px`,
+                width: `${box.width}px`,
+                height: `${box.height}px`,
+                padding,
+                opacity: display.dimmed ? 0.72 : 1,
+            }}
+        >
+            {/* Left Open-Top/Bottom C-Shaped Side Bracket */}
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-0 left-0"
+                style={{
+                    width: `${bracketW}px`,
+                    borderTop: `2px solid ${bracketColor}`,
+                    borderBottom: `2px solid ${bracketColor}`,
+                    borderLeft: `2px solid ${bracketColor}`,
+                    borderTopLeftRadius: `${bracketR}px`,
+                    borderBottomLeftRadius: `${bracketR}px`,
+                }}
+            />
+
+            {/* Right Open-Top/Bottom C-Shaped Side Bracket */}
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-0 right-0"
+                style={{
+                    width: `${bracketW}px`,
+                    borderTop: `2px solid ${bracketColor}`,
+                    borderBottom: `2px solid ${bracketColor}`,
+                    borderRight: `2px solid ${bracketColor}`,
+                    borderTopRightRadius: `${bracketR}px`,
+                    borderBottomRightRadius: `${bracketR}px`,
+                }}
+            />
+
+            {/* Module Telemetry Content */}
+            <div className="relative z-10 flex flex-col justify-between h-full min-w-0">
+                {/* Top Header */}
+                <div
+                    className="text-center font-semibold uppercase truncate"
+                    style={{
+                        fontSize: `${titleSize}px`,
+                        lineHeight: `${titleSize + 2}px`,
+                        letterSpacing: titleTracking,
+                    }}
+                >
+                    <span style={{ color: titleColor }}>{display.titleLeft}</span>
+                    <span style={{ color: titleSepColor }} className={sepMargin}>
+                        {display.titleSep}
+                    </span>
+                    <span style={{ color: titleColor }}>{display.titleRight}</span>
+                </div>
+
+                {/* Middle Metrics Row */}
+                <div className="flex items-baseline justify-between gap-1 min-w-0">
+                    <div
+                        className="font-bold tracking-tight tabular-nums shrink-0 whitespace-nowrap"
+                        style={{
+                            fontSize: `${kwSize}px`,
+                            lineHeight: `${kwSize + 3}px`,
+                            color: kwColor,
+                        }}
+                    >
+                        {display.kwText}{' '}
+                        <span className="font-semibold" style={{ fontSize: `${kwUnitSize}px` }}>
+                            kW
+                        </span>
+                    </div>
+
+                    {display.secondaryValue ? (
+                        display.id === 'ev' && evView && EvIcon ? (
+                            <div
+                                data-testid="ev-node-sub"
+                                data-ev-state={evView.state}
+                                className="flex items-center gap-0.5 font-medium tabular-nums min-w-0 truncate"
+                                style={{
+                                    fontSize: `${secSize}px`,
+                                    lineHeight: `${secSize + 3}px`,
+                                    color: secondaryColor,
+                                }}
+                            >
+                                <EvIcon
+                                    size={iconSize}
+                                    color={EV_ICON_COLORS[evView.state] ?? MUTED}
+                                    strokeWidth={2.2}
+                                    aria-hidden="true"
+                                    className="shrink-0"
+                                />
+                                <span className="truncate">{evView.text}</span>
+                            </div>
+                        ) : (
+                            <div
+                                className="font-medium tabular-nums min-w-0 truncate"
+                                style={{
+                                    fontSize: `${secSize}px`,
+                                    lineHeight: `${secSize + 3}px`,
+                                    color: secondaryColor,
+                                }}
+                            >
+                                {display.secondaryValue}
+                            </div>
+                        )
+                    ) : null}
+                </div>
+
+                {/* 16-Cell Discrete LED Bar */}
+                <div
+                    className="grid w-full"
+                    style={{
+                        gridTemplateColumns: `repeat(${LED_CELLS}, minmax(0, 1fr))`,
+                        gap: `${ledGap}px`,
+                        height: `${ledH}px`,
+                        ['--pf-led-glow' as string]: palette.glow,
+                    }}
+                >
+                    {Array.from({ length: LED_CELLS }).map((_, idx) => {
+                        const isFullLit = idx < led.litCells
+                        const isHalfLit = idx === led.litCells && led.fractionalFill > 0
+                        const isMarkerBoundary = idx === led.litCells && led.showMarker && led.fractionalFill === 0
+
+                        if (isHalfLit || isMarkerBoundary) {
+                            const pct = Math.round(led.fractionalFill * 100)
+                            return (
+                                <div
+                                    key={idx}
+                                    className="relative h-full rounded-[2px] overflow-hidden"
+                                    style={{ backgroundColor: dimColor }}
+                                >
+                                    {isHalfLit && (
+                                        <div
+                                            className={`h-full ${active ? 'pf-led-lit pf-led-breathe' : ''}`}
+                                            style={{
+                                                width: `${pct}%`,
+                                                backgroundColor: litColor,
+                                                animationDelay: `${idx * 65}ms`,
+                                            }}
+                                        />
+                                    )}
+                                    {led.showMarker && (
+                                        <div
+                                            className={`absolute top-0 bottom-0 w-[1.5px] ${active ? 'pf-led-marker' : ''}`}
+                                            style={{
+                                                left: `${pct}%`,
+                                                backgroundColor: markerColor,
+                                            }}
+                                        />
+                                    )}
+                                </div>
+                            )
+                        }
+
+                        return (
+                            <div
+                                key={idx}
+                                className={`h-full rounded-[2px] ${isFullLit && active ? 'pf-led-lit pf-led-breathe' : ''}`}
+                                style={{
+                                    backgroundColor: isFullLit ? litColor : dimColor,
+                                    animationDelay: isFullLit && active ? `${idx * 65}ms` : undefined,
+                                }}
+                            />
+                        )
+                    })}
+                </div>
+
+                {/* Bottom Status Label */}
+                <div
+                    className="text-center font-medium uppercase truncate"
+                    style={{
+                        fontSize: `${statusSize}px`,
+                        lineHeight: `${statusSize + 2}px`,
+                        letterSpacing: statusTracking,
+                    }}
+                >
+                    {display.isGridStandby ? (
+                        <>
+                            <span style={{ color: 'rgb(var(--color-pf-idle-status))' }}>[ </span>
+                            <span style={{ color: 'rgb(var(--color-pf-ok))', fontWeight: 600 }}>OK</span>
+                            <span style={{ color: 'rgb(var(--color-pf-idle-status))' }}> ] STANDBY</span>
+                        </>
+                    ) : (
+                        <>
+                            <span style={{ color: statusLeftColor }}>{display.statusLeft}</span>
+                            <span style={{ color: statusSepColor }} className={sepMargin}>
+                                {display.statusSep}
+                            </span>
+                            <span style={{ color: statusRightColor }}>{display.statusRight}</span>
+                        </>
+                    )}
+                </div>
+            </div>
+        </div>
     )
 }
 
@@ -172,25 +538,36 @@ function FlowDots({
 // =============================================================================
 
 export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps) {
+    const uid = useId().replace(/:/g, '')
+    const glowFilterId = `${uid}-pf-glow`
+    const dotGlowFilterId = `${uid}-pf-dot-glow`
+    const [containerRef, measuredWidth] = useElementWidth<HTMLDivElement>()
     const [showEvTooltip, setShowEvTooltip] = useState(false)
 
     const handleOutsideClick = useCallback(() => setShowEvTooltip(false), [])
 
     useEffect(() => {
-        if (showEvTooltip) {
-            const tid = setTimeout(() => {
-                document.addEventListener('click', handleOutsideClick)
-                document.addEventListener('touchstart', handleOutsideClick)
-            }, 0)
-            return () => {
-                clearTimeout(tid)
-                document.removeEventListener('click', handleOutsideClick)
-                document.removeEventListener('touchstart', handleOutsideClick)
-            }
+        if (!showEvTooltip) return
+        const handleKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setShowEvTooltip(false)
+        }
+        const tid = setTimeout(() => {
+            document.addEventListener('click', handleOutsideClick)
+            document.addEventListener('touchstart', handleOutsideClick)
+            document.addEventListener('keydown', handleKey)
+        }, 0)
+        return () => {
+            clearTimeout(tid)
+            document.removeEventListener('click', handleOutsideClick)
+            document.removeEventListener('touchstart', handleOutsideClick)
+            document.removeEventListener('keydown', handleKey)
         }
     }, [showEvTooltip, handleOutsideClick])
 
-    const handleEvInteract = useCallback(() => setShowEvTooltip((p) => !p), [])
+    const handleEvInteract = useCallback((e: React.MouseEvent | React.KeyboardEvent) => {
+        e.stopPropagation()
+        setShowEvTooltip((p) => !p)
+    }, [])
 
     const evTooltipContent = useMemo(() => {
         if (!data.evChargers || data.evChargers.length === 0) return null
@@ -201,46 +578,32 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
         const header = evCount > 1 ? `${evCount} EVs Connected` : data.evChargers[0]?.name || 'EV'
         return (
             <div
-                className="bg-surface-elevated"
+                onClick={(e) => e.stopPropagation()}
+                className="bg-surface-elevated border border-line rounded-ds-md shadow-float font-mono text-sm text-text"
                 style={{
-                    borderRadius: '8px',
-                    border: '1px solid rgba(255,255,255,0.2)',
-                    boxShadow: '0 4px 20px rgba(0,0,0,0.7)',
                     padding: '10px 14px',
-                    fontFamily: MONO,
-                    fontSize: '11px',
-                    color: TEXT,
                     maxHeight: '180px',
                     overflowY: 'auto',
                     minWidth: '180px',
                     width: 'max-content',
-                    zIndex: 1000,
-                    opacity: 0.98,
                 }}
             >
-                <div style={{ fontWeight: 'bold', marginBottom: '6px', color: COLORS.ev, whiteSpace: 'nowrap' }}>
+                <div className="font-bold mb-1.5 whitespace-nowrap" style={{ color: COLORS.ev }}>
                     {header}
                 </div>
                 {data.evChargers.map((ev, idx) => (
                     <div
-                        key={idx}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '4px 0',
-                            borderTop: idx > 0 ? '1px solid rgba(255,255,255,0.1)' : 'none',
-                            whiteSpace: 'nowrap',
-                        }}
+                        key={ev.id ?? idx}
+                        className={`flex items-center gap-2 py-1 whitespace-nowrap ${idx > 0 ? 'border-t border-line' : ''}`}
                     >
                         <Plug
                             size={12}
                             style={{ color: ev.pluggedIn ? 'rgb(var(--color-good))' : MUTED, flexShrink: 0 }}
                         />
-                        <span style={{ flex: 1 }}>{ev.name}</span>
-                        <span>{ev.kw.toFixed(1)} kW</span>
-                        {ev.soc !== null && <span>{ev.soc.toFixed(0)}%</span>}
-                        {targetFor(ev) != null && <span style={{ color: MUTED }}>→ {targetFor(ev)}%</span>}
+                        <span className="flex-1">{ev.name}</span>
+                        <span className="tabular-nums">{ev.kw.toFixed(1)} kW</span>
+                        {ev.soc !== null && <span className="tabular-nums">{ev.soc.toFixed(0)}%</span>}
+                        {targetFor(ev) != null && <span className="text-muted tabular-nums">→ {targetFor(ev)}%</span>}
                     </div>
                 ))}
             </div>
@@ -272,14 +635,11 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
     }, [systemConfig])
 
     const enabledNodes = useMemo(() => computeEnabledNodes(configMap, data), [configMap, data])
-
     const enabledIds = useMemo(() => new Set(enabledNodes.map((n) => n.id)), [enabledNodes])
 
-    // Enabled slots per row (memoized for stable references)
     const topSlots = useMemo(() => TOP_ORDER.filter((id) => enabledIds.has(id)), [enabledIds])
     const botSlots = useMemo(() => BOT_ORDER.filter((id) => enabledIds.has(id)), [enabledIds])
 
-    // Flow pairs
     const { sources, loads } = useMemo(() => partitionFlow(data, enabledIds), [data, enabledIds])
     const totalSrc = sources.reduce((s, x) => s + x.kw, 0)
 
@@ -296,249 +656,240 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
         return result
     }, [sources, loads, totalSrc])
 
-    // Node value helpers
-    const getKw = (id: string): number => {
-        switch (id) {
-            case 'solar':
-                return data.solar.kw
-            case 'battery':
-                return Math.abs(data.battery.kw)
-            case 'grid':
-                return Math.abs(data.grid.kw)
-            case 'house':
-                return data.house.kw
-            case 'water':
-                return data.water.kw
-            case 'ev':
-                return data.ev?.kw ?? 0
-            default:
-                return 0
-        }
-    }
+    const layout = useMemo(
+        () => computePowerFlowLayout(measuredWidth, topSlots, botSlots),
+        [measuredWidth, topSlots, botSlots],
+    )
 
-    const getLabel = (id: string): string => {
-        switch (id) {
-            case 'solar':
-                return 'SOLAR'
-            case 'battery':
-                if (data.battery.kw < -0.05) return 'CHARGE'
-                if (data.battery.kw > 0.05) return 'DISCHG'
-                return 'BATT'
-            case 'grid':
-                if (data.grid.kw < -0.05) return 'EXPORT'
-                if (data.grid.kw > 0.05) return 'IMPORT'
-                return 'GRID'
-            case 'house':
-                return 'HOUSE'
-            case 'water':
-                return 'WATER'
-            case 'ev':
-                return 'EV'
-            default:
-                return id.toUpperCase()
-        }
-    }
+    const conduitGraph = useMemo(
+        () => computeConduitGraph(pairs, topSlots, botSlots, layout),
+        [pairs, topSlots, botSlots, layout],
+    )
 
-    const getSubValue = (id: string): string | undefined => {
-        switch (id) {
-            case 'solar':
-                return data.solar.todayKwh != null ? `${data.solar.todayKwh.toFixed(1)} kWh` : undefined
-            case 'battery':
-                return `${data.battery.soc.toFixed(0)}%`
-            case 'grid': {
-                const kwh = data.grid.kw < -0.05 ? data.grid.exportKwh : data.grid.importKwh
-                return kwh != null && kwh > 0 ? `${kwh.toFixed(1)} kWh` : undefined
+    const allBoxes = useMemo(() => [...layout.topBoxes, ...layout.botBoxes], [layout])
+
+    const displayById = useMemo(() => {
+        const map: Partial<Record<ModuleId, ModuleDisplay>> = {}
+        for (const box of allBoxes) {
+            const id = box.id as ModuleId
+            map[id] = deriveModuleDisplay(id, data, evView, layout.mode)
+        }
+        return map
+    }, [allBoxes, data, evView, layout.mode])
+
+    const ledById = useMemo(() => {
+        const map: Partial<Record<ModuleId, ReturnType<typeof computeLedBar>>> = {}
+        for (const box of allBoxes) {
+            const id = box.id as ModuleId
+            map[id] = computeLedBar(id, data, systemConfig)
+        }
+        return map
+    }, [allBoxes, data, systemConfig])
+
+    // Base inactive schematic traces along the unified central horizontal bus
+    const baseBusGeometry = useMemo(() => {
+        const xs = allBoxes.map((b) => b.cx)
+        if (xs.length === 0) return null
+        const minX = Math.min(...xs)
+        const maxX = Math.max(...xs)
+        const minSpan = Math.min(
+            ...(xs.length > 1
+                ? xs
+                      .slice()
+                      .sort((a, b) => a - b)
+                      .filter((v, i, arr) => i === 0 || v - arr[i - 1] > 0.5)
+                      .map((v, i, arr) => (i > 0 ? v - arr[i - 1] : Infinity))
+                : [layout.cornerR * 2]),
+        )
+        const r = Math.min(layout.cornerR, Math.max(4, minSpan * 0.42), layout.busGap * 0.42)
+        const busY = layout.busY
+
+        const stems: string[] = []
+        for (const box of layout.topBoxes) {
+            if (maxX - minX > 1 && Math.abs(box.cx - minX) < 0.5) {
+                stems.push(
+                    `M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY - r} Q ${box.cx} ${busY} ${box.cx + r} ${busY}`,
+                )
+            } else if (maxX - minX > 1 && Math.abs(box.cx - maxX) < 0.5) {
+                stems.push(
+                    `M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY - r} Q ${box.cx} ${busY} ${box.cx - r} ${busY}`,
+                )
+            } else {
+                stems.push(`M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY}`)
             }
-            case 'house':
-                return data.house.todayKwh != null ? `${data.house.todayKwh.toFixed(1)} kWh` : undefined
-            case 'water':
-                return data.water.todayKwh != null && data.water.todayKwh > 0
-                    ? `${data.water.todayKwh.toFixed(1)} kWh`
-                    : undefined
-            case 'ev':
-                return evView?.text
-            default:
-                return undefined
         }
-    }
-
-    // EV sub-line: state icon (lightning / plug / unplug) + text, centred together.
-    const renderEvSubValue = (cx: number, baselineY: number, view: NonNullable<typeof evView>, active: boolean) => {
-        const Icon = view.icon
-        const color = view.muted ? MUTED : active ? TEXT : MUTED
-        const iconSize = 8
-        const gap = 2
-        const textWidth = view.text.length * EV_SUB_CHAR_W
-        const startX = cx - (iconSize + gap + textWidth) / 2
-        return (
-            <g data-testid="ev-node-sub" data-ev-state={view.state}>
-                <Icon
-                    x={startX}
-                    y={baselineY - iconSize + 1}
-                    width={iconSize}
-                    height={iconSize}
-                    color={EV_ICON_COLORS[view.state] ?? color}
-                    strokeWidth={2.5}
-                    aria-hidden="true"
-                />
-                <text x={startX + iconSize + gap} y={baselineY} fill={color} fontSize={9} fontFamily={MONO}>
-                    {view.text}
-                </text>
-            </g>
-        )
-    }
-
-    const renderBracketNode = (id: string, row: 'top' | 'bot', idx: number, count: number) => {
-        const kw = getKw(id)
-        const active = kw > 0.05 || id === 'house'
-        const color = COLORS[id] ?? MUTED
-        const strokeColor = active ? color : MUTED
-        const cx = cxFor(idx, count)
-        const cy = row === 'top' ? TOP_CY : BOT_CY
-        const label = getLabel(id)
-        const subValue = getSubValue(id)
-        const isEvNode = id === 'ev' && evTooltipContent != null
-        // A connected (plugged/charging) car keeps the EV node at full opacity even at 0 kW.
-        const evConnected = id === 'ev' && evView != null && evView.state !== 'unplugged'
-
-        const lbp = [
-            `M ${cx - B_W + B_SIZE} ${cy - B_H}`,
-            `L ${cx - B_W + B_R} ${cy - B_H}`,
-            `Q ${cx - B_W} ${cy - B_H} ${cx - B_W} ${cy - B_H + B_R}`,
-            `L ${cx - B_W} ${cy + B_H - B_R}`,
-            `Q ${cx - B_W} ${cy + B_H} ${cx - B_W + B_R} ${cy + B_H}`,
-            `L ${cx - B_W + B_SIZE} ${cy + B_H}`,
-        ].join(' ')
-        const rbp = [
-            `M ${cx + B_W - B_SIZE} ${cy - B_H}`,
-            `L ${cx + B_W - B_R} ${cy - B_H}`,
-            `Q ${cx + B_W} ${cy - B_H} ${cx + B_W} ${cy - B_H + B_R}`,
-            `L ${cx + B_W} ${cy + B_H - B_R}`,
-            `Q ${cx + B_W} ${cy + B_H} ${cx + B_W - B_R} ${cy + B_H}`,
-            `L ${cx + B_W - B_SIZE} ${cy + B_H}`,
-        ].join(' ')
-
-        return (
-            <g
-                key={id}
-                opacity={active || evConnected ? 1 : 0.45}
-                onClick={isEvNode ? handleEvInteract : undefined}
-                style={isEvNode ? { cursor: 'pointer' } : undefined}
-            >
-                <path d={lbp} fill="none" stroke={strokeColor} strokeWidth={1.5} />
-                <path d={rbp} fill="none" stroke={strokeColor} strokeWidth={1.5} />
-                <text
-                    x={cx}
-                    y={cy - 9}
-                    textAnchor="middle"
-                    fill={MUTED}
-                    fontSize={8}
-                    fontFamily={MONO}
-                    letterSpacing="1"
-                >
-                    {label}
-                </text>
-                <text
-                    x={cx}
-                    y={cy + 4}
-                    textAnchor="middle"
-                    fill={active ? color : TEXT}
-                    fontSize={12}
-                    fontWeight="bold"
-                    fontFamily={MONO}
-                >
-                    {kw.toFixed(1)} kW
-                </text>
-                {subValue && id === 'ev' && evView ? (
-                    renderEvSubValue(cx, cy + 17, evView, active)
-                ) : subValue ? (
-                    <text
-                        x={cx}
-                        y={cy + 17}
-                        textAnchor="middle"
-                        fill={active ? TEXT : MUTED}
-                        fontSize={9}
-                        fontFamily={MONO}
-                    >
-                        {subValue}
-                    </text>
-                ) : null}
-            </g>
-        )
-    }
-
-    const pairPaths = useMemo(() => {
-        const slotOf = (id: string) => {
-            const tIdx = (topSlots as readonly string[]).indexOf(id)
-            if (tIdx >= 0) return { row: 'top' as const, idx: tIdx, count: topSlots.length }
-            const bIdx = (botSlots as readonly string[]).indexOf(id)
-            if (bIdx >= 0) return { row: 'bot' as const, idx: bIdx, count: botSlots.length }
-            return null
+        for (const box of layout.botBoxes) {
+            if (maxX - minX > 1 && Math.abs(box.cx - minX) < 0.5) {
+                stems.push(
+                    `M ${box.cx + r} ${busY} Q ${box.cx} ${busY} ${box.cx} ${busY + r} L ${box.cx} ${layout.row2Top}`,
+                )
+            } else if (maxX - minX > 1 && Math.abs(box.cx - maxX) < 0.5) {
+                stems.push(
+                    `M ${box.cx - r} ${busY} Q ${box.cx} ${busY} ${box.cx} ${busY + r} L ${box.cx} ${layout.row2Top}`,
+                )
+            } else {
+                stems.push(`M ${box.cx} ${busY} L ${box.cx} ${layout.row2Top}`)
+            }
         }
 
-        const mkPath = (srcId: string, loadId: string) => {
-            const s = slotOf(srcId)
-            const l = slotOf(loadId)
-            if (!s || !l) return null
-            const sX = cxFor(s.idx, s.count)
-            const lX = cxFor(l.idx, l.count)
-            const sExit = exitYFor(s.row)
-            const lExit = exitYFor(l.row)
-            const sBusEdge = s.row === 'top' ? BUS_Y - CORNER_R : BUS_Y + CORNER_R
-            const lBusEdge = l.row === 'top' ? BUS_Y - CORNER_R : BUS_Y + CORNER_R
-            if (Math.abs(lX - sX) < 1)
-                return [
-                    { x: sX, y: sExit },
-                    { x: sX, y: lExit },
-                ]
-            const goLeft = lX < sX
-            return [
-                { x: sX, y: sExit },
-                { x: sX, y: sBusEdge },
-                { x: goLeft ? sX - CORNER_R : sX + CORNER_R, y: BUS_Y },
-                { x: goLeft ? lX + CORNER_R : lX - CORNER_R, y: BUS_Y },
-                { x: lX, y: lBusEdge },
-                { x: lX, y: lExit },
-            ]
-        }
+        const horizStart = maxX - minX > 1 ? minX + r : minX
+        const horizEnd = maxX - minX > 1 ? maxX - r : maxX
+        const busLine = horizEnd > horizStart ? `M ${horizStart} ${busY} L ${horizEnd} ${busY}` : ''
 
-        return pairs
-            .map((p) => {
-                const pts = mkPath(p.src.id, p.load.id)
-                return pts ? { src: p.src, load: p.load, kw: p.kw, pts } : null
-            })
-            .filter((p): p is { src: Entity; load: Entity; kw: number; pts: { x: number; y: number }[] } => p != null)
-    }, [pairs, topSlots, botSlots])
+        return { busLine, stems }
+    }, [allBoxes, layout])
+
+    const ambientStyle: CSSProperties | undefined = conduitGraph.dominantSourceId
+        ? {
+              backgroundImage: `radial-gradient(circle at 38% 54%, ${TONE_CONDUIT_COLORS[conduitGraph.dominantSourceId].ambient} 0%, transparent 72%)`,
+          }
+        : undefined
+
+    const evBox = layout.byId['ev']
 
     return (
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full block mx-auto" preserveAspectRatio="xMidYMid meet">
-            <rect x="-4000" y="-4000" width="10000" height="10000" fill={SURFACE} />
-            {pairPaths.map((p, i) => (
-                <path
-                    key={`trace-${i}`}
-                    d={toPathD(p.pts)}
-                    stroke={p.src.color}
-                    strokeWidth={1.5}
-                    strokeOpacity={0.3}
-                    fill="none"
+        <>
+            {/* Dark-mode subtle ambient radial wash spanning the full parent Card */}
+            {ambientStyle && (
+                <div
+                    aria-hidden="true"
+                    className="pf-ambient pointer-events-none absolute inset-0"
+                    style={ambientStyle}
                 />
-            ))}
-            {pairPaths.map((p) => (
-                <FlowDots
-                    key={`${p.src.id}-${p.load.id}`}
-                    waypoints={p.pts}
-                    color={p.src.color}
-                    power={p.kw}
-                    dotCount={Math.max(1, Math.min(3, Math.round(p.kw * 0.8)))}
-                />
-            ))}
-            {topSlots.map((id, i) => renderBracketNode(id, 'top', i, topSlots.length))}
-            {botSlots.map((id, i) => renderBracketNode(id, 'bot', i, botSlots.length))}
-            {showEvTooltip && evTooltipContent && (
-                <foreignObject x={100} y={20} width={200} height={140} style={{ overflow: 'visible' }}>
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>{evTooltipContent}</div>
-                </foreignObject>
             )}
-        </svg>
+
+            <div ref={containerRef} className="relative z-10 w-full min-w-0" style={{ height: `${layout.height}px` }}>
+                {/* 1:1 Pixel Schematic Conduits & Animated Flow Dots */}
+                <svg
+                    width={layout.width}
+                    height={layout.height}
+                    viewBox={`0 0 ${layout.width} ${layout.height}`}
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                    style={{ overflow: 'visible' }}
+                >
+                    <defs>
+                        <filter
+                            id={glowFilterId}
+                            filterUnits="userSpaceOnUse"
+                            x={-30}
+                            y={-30}
+                            width={layout.width + 60}
+                            height={layout.height + 60}
+                        >
+                            <feGaussianBlur stdDeviation="2.6" result="blur1" />
+                            <feGaussianBlur stdDeviation="6.0" result="blur2" />
+                            <feMerge>
+                                <feMergeNode in="blur2" />
+                                <feMergeNode in="blur1" />
+                                <feMergeNode in="SourceGraphic" />
+                            </feMerge>
+                        </filter>
+                        <filter
+                            id={dotGlowFilterId}
+                            filterUnits="userSpaceOnUse"
+                            x={-24}
+                            y={-24}
+                            width={48}
+                            height={48}
+                        >
+                            <feGaussianBlur stdDeviation="3.5" />
+                        </filter>
+                    </defs>
+
+                    {/* 1. Inactive base bus & curved stems */}
+                    {baseBusGeometry && (
+                        <g fill="none" stroke="rgb(var(--color-pf-bus))" strokeWidth={1.5} strokeLinecap="round">
+                            {baseBusGeometry.busLine && <path d={baseBusGeometry.busLine} />}
+                            {baseBusGeometry.stems.map((d, i) => (
+                                <path key={`stem-${i}`} d={d} />
+                            ))}
+                        </g>
+                    )}
+
+                    {/* 3. Active glowing conduits grouped by source tone */}
+                    {(['grid', 'solar', 'battery'] as SourceTone[]).map((tone) => {
+                        const d = conduitGraph.conduitsByTone[tone]
+                        if (!d) return null
+                        const toneColors = TONE_CONDUIT_COLORS[tone]
+                        return (
+                            <g key={`conduit-${tone}`} className="pf-conduit-pulse">
+                                <g opacity={0.24}>
+                                    <path
+                                        d={d}
+                                        fill="none"
+                                        stroke={toneColors.glow}
+                                        strokeWidth={5.5}
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        filter={`url(#${glowFilterId})`}
+                                        className="pf-glow"
+                                    />
+                                </g>
+                                <path
+                                    d={d}
+                                    fill="none"
+                                    stroke={toneColors.core}
+                                    strokeWidth={2.5}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    filter={`url(#${glowFilterId})`}
+                                    className="pf-glow"
+                                />
+                                <path
+                                    d={d}
+                                    fill="none"
+                                    stroke={toneColors.core}
+                                    strokeWidth={2.25}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                />
+                            </g>
+                        )
+                    })}
+
+                    {/* 4. Animated Power Flow Dots */}
+                    <FlowRouteDots routes={conduitGraph.flowRoutes} mode={layout.mode} glowFilterId={dotGlowFilterId} />
+                </svg>
+
+                {/* Positioned Telemetry Module Cards */}
+                {allBoxes.map((box) => {
+                    const id = box.id as ModuleId
+                    const display = displayById[id]
+                    const led = ledById[id]
+                    if (!display || !led) return null
+                    const isEvInteractive = id === 'ev' && evTooltipContent != null
+
+                    return (
+                        <TelemetryModule
+                            key={id}
+                            box={box}
+                            display={display}
+                            led={led}
+                            mode={layout.mode}
+                            bracketW={layout.bracketW}
+                            bracketR={layout.bracketR}
+                            evView={id === 'ev' ? evView : null}
+                            interactive={isEvInteractive}
+                            expanded={isEvInteractive && showEvTooltip}
+                            onInteract={isEvInteractive ? handleEvInteract : undefined}
+                            onClose={isEvInteractive ? handleOutsideClick : undefined}
+                        />
+                    )
+                })}
+
+                {/* EV Charger Detail Popover */}
+                {showEvTooltip && evTooltipContent && evBox && (
+                    <div
+                        className="absolute z-30"
+                        style={{
+                            bottom: `${Math.max(8, layout.height - evBox.y + 6)}px`,
+                            right: `${layout.padX}px`,
+                        }}
+                    >
+                        {evTooltipContent}
+                    </div>
+                )}
+            </div>
+        </>
     )
 }
