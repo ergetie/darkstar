@@ -2,6 +2,7 @@
 convention, measured voltage, shed-load restore power, water heater minimum
 on/off times and the diagnostics trace accessor."""
 
+import dataclasses
 from datetime import datetime, timedelta
 
 import pytest
@@ -67,7 +68,8 @@ class TestPhaseSignConvention:
                 "sensor.grid_l3": _phase(-7.0),
             },
         )
-        engine.config.load_balancing.phase_sign = "import_negative"
+        points = engine.config.load_balancing.protection_points
+        points[0] = dataclasses.replace(points[0], phase_sign="import_negative")
         state = await engine._gather_system_state()
         assert state.grid_current_a == {1: 12.0, 2: 0.0, 3: 7.0}
         assert state.grid_export_phases == [2]
@@ -272,6 +274,7 @@ async def test_sustained_balancer_constraint_never_requests_replan(temp_schedule
     import json
     from pathlib import Path
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from executor.engine import EVChargerState
     from tests.executor.test_load_balancer_e2e_dry_run import _FakeDateTime
     from tests.executor.test_load_balancer_wiring import make_ev_slot, make_schedule

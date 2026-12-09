@@ -1,0 +1,109 @@
+# load-balancer-executor-panel Specification
+
+## Purpose
+
+Defines the Executor page load balancer panel: what the balancer is doing and why, per protection point radar and history, what it did to each device, and the give-way order, so interventions can be understood and the balancer tuned from real data.
+
+## Requirements
+
+### Requirement: Header and reason line
+The panel SHALL show the title LOAD BALANCER, a state badge (OFF, STALE, RELIEVING, WATCHING HEAT or NOMINAL) derived from the real status, and a chip "updated Xs ago · tick N s". Below it a reason line SHALL summarise in plain language the balancer's reason, the worst point and phase with its heat percentage and trend, and each throttled or shed device with its reason. The line SHALL only state facts present in the status.
+
+#### Scenario: Relieving
+- **WHEN** a point is being relieved and a charger is cut from 16 to 10 A
+- **THEN** the badge SHALL read RELIEVING and the reason line SHALL name the point, the phase, the charger and the cut
+
+#### Scenario: Nominal
+- **WHEN** nothing is limited and no heat is building
+- **THEN** the badge SHALL read NOMINAL and the reason line SHALL say so with the worst point's headroom
+
+#### Scenario: Stale feed
+- **WHEN** no update arrived for more than three ticks
+- **THEN** the badge SHALL read STALE and the chip SHALL show the age
+
+### Requirement: Phase identity colours
+The phases SHALL have fixed identity colours exposed as design tokens (`--color-phase-l1`, `-l2`, `-l3`: cyan, violet, pink, with readable light mode variants) and used for the L1, L2 and L3 labels of every radar (Executor and Dashboard), chart lines, end-of-line values, heat strip labels and tooltips. Status SHALL NOT be conveyed by line colour.
+
+#### Scenario: Radar labels
+- **WHEN** a radar renders on the Dashboard or the Executor page
+- **THEN** its L1, L2 and L3 labels SHALL use the phase colours
+
+### Requirement: Point rows
+The panel SHALL show one row per protection point (up to four): the radar on the left and, after a gap and a thin divider, a chart column with its own left gutter so chart labels never overlap the radar. The column header SHALL show badges (RELIEVING with the relief amps, WORST, STALE with the phase and age without update, otherwise OK), the position (GRID FUSE, HOUSE FUSE or UNSPECIFIED) and what the point carries.
+
+#### Scenario: Badges
+- **WHEN** a point has relief active with 6 A relief, is the worst point and has a stale L2 for 90 s
+- **THEN** it SHALL show RELIEVING −6 A, WORST and STALE · L2 NO UPDATE 90 S
+
+#### Scenario: Range selector
+- **WHEN** the user selects 1 h, 6 h or 24 h
+- **THEN** every point chart and device lane SHALL show that range, and the selector SHALL appear once, in the first row
+
+### Requirement: History chart
+Each point row SHALL draw the history of its three phases in an SVG chart: a line per phase with the average to peak band behind it, the rating line and the ramp-up target line (from the configured target margin) and the heat action level (from the point's safety percentage), zones instead of status colours (tint above the rating, a faint band between target and rating, glow on line segments over the rating), relief periods shaded and labelled with the largest relief amps, missing or stale samples as hatched NO DATA gaps that break the lines, and live values at the end of the lines. Glow SHALL appear only in dark mode.
+
+#### Scenario: Thresholds from the data
+- **WHEN** the target margin is 80 % and a point's safety percentage is 70 %
+- **THEN** the chart SHALL draw the target line at 80 % of the rating and label the heat strip with an action level of 70 %
+
+#### Scenario: Gaps
+- **WHEN** readings were missing for a period
+- **THEN** the lines SHALL break, the period SHALL be hatched and labelled NO DATA, and nothing SHALL be drawn as zero
+
+### Requirement: Heat strip
+Under each chart the panel SHALL draw one row per phase showing the heat over time, coloured mint, gold or coral with coral from the point's safety percentage, with the current percentage and a trend arrow (↑ heating, ↓ cooling, → holding) at the right and the label "act N%".
+
+#### Scenario: Trend arrow
+- **WHEN** a phase's heat state is cooling
+- **THEN** its current percentage SHALL be followed by ↓
+
+### Requirement: Hover crosshair
+Pointing at (mouse) or touching a chart or a lane SHALL show a vertical crosshair through all charts, heat strips and device lanes at that time and a tooltip with the time, per phase the average and peak current and the heat percentage, and the values of the devices at that time. The panel SHALL stay usable by touch.
+
+#### Scenario: Hover
+- **WHEN** the pointer is over a chart
+- **THEN** a crosshair SHALL be drawn at that time in every chart and lane and the tooltip SHALL show the sample nearest to it
+
+### Requirement: Device action lanes
+Below the point rows the panel SHALL show one lane per balancer device with samples, aligned to the charts' time axis and range: for an EV charger the stepped applied setpoint, the dashed planned target, the faint measured draw, segments where the setpoint is below the plan highlighted, 1-phase relief segments tagged "1P L<n>" and fail-safe or paused periods hatched; for a shed load a bar (mint on, grey off, coral shed by the balancer); for the battery the stepped cap against the planned grid charge. Each lane SHALL be labelled with the device name. Lanes SHALL be omitted when no device has history.
+
+#### Scenario: Cut charger
+- **WHEN** the setpoint was 10 A while 16 A was planned
+- **THEN** that stretch SHALL be highlighted and the lane SHALL show both lines
+
+#### Scenario: One phase relief
+- **WHEN** a charger was held to one phase on L1
+- **THEN** the stretch SHALL be tagged 1P L1
+
+### Requirement: Give-way strip
+The bottom of the panel SHALL list the controlled devices in give-way order as chips: the battery as "grid charge cap / planned kW", a shed load as "ON or OFF · X kW (sensor, configured or worst case)", a charger as "planned→setpoint A · draws X A" with a "1P L<n>" tag, and the fail-safe when active. Cut, throttled or shed chips SHALL be highlighted. Each chip SHALL show its reason in a popover on hover, on keyboard focus and on tap.
+
+#### Scenario: Popover on touch
+- **WHEN** the user taps a chip
+- **THEN** its reason SHALL open and a second tap or Esc SHALL close it
+
+#### Scenario: Keyboard
+- **WHEN** a chip receives keyboard focus
+- **THEN** its reason SHALL be shown
+
+### Requirement: Edge states
+The panel SHALL handle: a stale point (greyed radar, amps shown as "—", a READINGS STALE callout), load balancing disabled (one line pointing to Settings → Load Balancing, no freshness chip), a single point, four points (shorter charts), narrow screens below 640 px (radar stacked above the chart, chips wrapping with the cut device first) and light mode.
+
+#### Scenario: Disabled
+- **WHEN** load balancing is disabled
+- **THEN** the panel SHALL show the OFF badge and one line pointing to Settings → Load Balancing
+
+#### Scenario: Stale point
+- **WHEN** a point has no fresh readings
+- **THEN** its radar SHALL be greyed with "—" amps and a READINGS STALE callout while the other points stay unaffected
+
+#### Scenario: Mobile
+- **WHEN** the viewport is narrower than 640 px
+- **THEN** each row SHALL stack the radar above the chart
+
+### Requirement: Dashboard card chips
+The Dashboard load balancer card SHALL show the controlled devices as one wrapping row of short chips: a charger as planned→setpoint amps with a "1P L<n>" tag for 1-phase relief, a shed load as ON, OFF or SHED, the battery as its cap, and FAIL-SAFE when active, without measured draw or power source. Cut chips SHALL be gold and each chip SHALL show its reason in the same popover on hover, focus and tap. The card's L1, L2 and L3 radar labels SHALL use the phase colours.
+
+#### Scenario: Short chip
+- **WHEN** a charger planned at 8 A is held at 6 A on 1 phase on L2
+- **THEN** its chip SHALL read "8→6 A" with the tag "1P L2", be gold and open its reason on tap

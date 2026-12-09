@@ -15,6 +15,7 @@ export type FieldType =
     | 'fuse_curve'
     | 'balanced_loads'
     | 'give_way_list'
+    | 'protection_points'
     | 'excess_pv_priority'
     | 'transfer_fee_rules'
     | 'info'
@@ -1298,28 +1299,22 @@ export const loadBalancingSections: SettingsSection[] = [
     {
         title: 'Real-Time Load Balancing',
         description:
-            'Protects the selected fuse using live phase measurements. Configure its rating and phase sensors, then choose which loads may give way.',
+            'Protects fuses using live phase measurements. Configure each protection point (rating, phase sensors, fuse curve and the loads behind it), then choose which loads may give way.',
         fields: [
             {
                 key: 'load_balancing.enabled',
                 label: 'Enable load balancing',
                 path: ['load_balancing', 'enabled'],
                 type: 'boolean',
-                helper: 'Master switch. No-op until the fuse rating, phase sensors, and at least one balanced load are set.',
+                helper: 'Master switch. No-op until a protection point with its rating and phase sensors, and at least one balanced load, are set.',
             },
             {
-                key: 'load_balancing.protected_fuse_a',
-                label: 'Protected fuse (A)',
-                path: ['load_balancing', 'protected_fuse_a'],
-                type: 'number',
-                helper: 'Physical rating per phase of the fuse you want to protect. Phase sensors must measure through that same fuse. Leave blank to use the grid connection fuse rating from System.',
-            },
-            {
-                key: 'input_sensors.grid_current_l1',
-                label: 'Phase current/power sensor — L1',
-                path: ['input_sensors', 'grid_current_l1'],
-                type: 'entity',
-                helper: 'Home Assistant sensor reporting phase L1 current (A) or power (W/kW) through the protected fuse — the kind is auto-detected from the entity’s unit.',
+                key: 'load_balancing.protection_points',
+                label: 'Protection points',
+                path: ['load_balancing', 'protection_points'],
+                type: 'protection_points',
+                className: 'col-span-2',
+                helper: 'Up to four places where phase current is measured and a fuse protects what is behind it.',
             },
             {
                 key: 'input_sensors.grid_voltage_l1',
@@ -1330,26 +1325,12 @@ export const loadBalancingSections: SettingsSection[] = [
                 helper: 'Optional. Used to convert L1 to current when it’s a power sensor. Falls back to the nominal grid voltage (System settings) if left blank.',
             },
             {
-                key: 'input_sensors.grid_current_l2',
-                label: 'Phase current/power sensor — L2',
-                path: ['input_sensors', 'grid_current_l2'],
-                type: 'entity',
-                helper: 'Home Assistant sensor reporting phase L2 current (A) or power (W/kW) through the protected fuse — the kind is auto-detected from the entity’s unit.',
-            },
-            {
                 key: 'input_sensors.grid_voltage_l2',
                 label: 'Phase voltage sensor — L2',
                 path: ['input_sensors', 'grid_voltage_l2'],
                 type: 'entity',
                 showIf: { configKey: '_computed.any_phase_power_mode', value: true },
                 helper: 'Optional. Used to convert L2 to current when it’s a power sensor. Falls back to the nominal grid voltage (System settings) if left blank.',
-            },
-            {
-                key: 'input_sensors.grid_current_l3',
-                label: 'Phase current/power sensor — L3',
-                path: ['input_sensors', 'grid_current_l3'],
-                type: 'entity',
-                helper: 'Home Assistant sensor reporting phase L3 current (A) or power (W/kW) through the protected fuse — the kind is auto-detected from the entity’s unit.',
             },
             {
                 key: 'input_sensors.grid_voltage_l3',
@@ -1378,7 +1359,7 @@ export const loadBalancingSections: SettingsSection[] = [
     {
         title: 'Overload Handling',
         description:
-            'Fuse heat determines when loads give way. The target margin leaves room below the fuse; increases and restores wait while the fuse is being relieved or heat is rising.',
+            'Fuse heat determines when loads give way. The target margin leaves room below each fuse; increases and restores wait while a fuse is being relieved or heat is rising. Curve and intervention level are set per protection point.',
         fields: [
             {
                 key: 'load_balancing.target_margin_percent',
@@ -1388,35 +1369,6 @@ export const loadBalancingSections: SettingsSection[] = [
                 min: 50,
                 max: 100,
                 helper: 'Aim to keep each phase at or below this share of your fuse. The balancer only ramps up, resumes or switches back to 3-phase while the phase stays under it; it never slows charging just for being above it.',
-            },
-            {
-                key: 'load_balancing.fuse_preset',
-                label: 'Fuse preset',
-                path: ['load_balancing', 'fuse_preset'],
-                type: 'select',
-                options: [
-                    { label: 'Typ C', value: 'typ_c' },
-                    { label: 'Diazed gG', value: 'diazed_gg' },
-                    { label: 'Custom', value: 'custom' },
-                ],
-                helper: 'Time-current curve used to estimate fuse heat. Graph-derived values have about ±30% accuracy.',
-            },
-            {
-                key: 'load_balancing.fuse_safety_percent',
-                label: 'Intervene at (% of estimated fuse heat)',
-                path: ['load_balancing', 'fuse_safety_percent'],
-                type: 'number',
-                min: 50,
-                max: 100,
-                helper: 'Act when fuse heat reaches this percentage. Leave blank for the preset default: Typ C 80%, Diazed gG 65%, Custom 80%.',
-            },
-            {
-                key: 'load_balancing.fuse_custom_points',
-                label: 'Custom fuse curve',
-                path: ['load_balancing', 'fuse_custom_points'],
-                type: 'fuse_curve',
-                showIf: { configKey: 'load_balancing.fuse_preset', value: 'custom' },
-                helper: 'Two points define a log-log curve. The higher overload must have a strictly shorter trip time.',
             },
             {
                 key: 'load_balancing.resume_confirm_s',
@@ -1503,18 +1455,6 @@ export const loadBalancingSections: SettingsSection[] = [
                 max: 600,
                 isAdvanced: true,
                 helper: 'A granted increase counts against the free room until it shows in the phase measurement or this long has passed, so a lagging average cannot hide it.',
-            },
-            {
-                key: 'load_balancing.phase_sign',
-                label: 'Phase sensor sign',
-                path: ['load_balancing', 'phase_sign'],
-                type: 'select',
-                options: [
-                    { label: 'Toward protected loads is positive', value: 'import_positive' },
-                    { label: 'Toward protected loads is negative', value: 'import_negative' },
-                ],
-                isAdvanced: true,
-                helper: 'Which sign of the phase sensors means current flowing toward the protected loads. The opposite direction counts as 0 A of load.',
             },
         ],
     },

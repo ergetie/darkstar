@@ -15,8 +15,6 @@ import pytz
 from sqlalchemy import create_engine
 
 from backend.learning.models import Base
-from tests.executor.fake_relief import InstantRelief
-
 from executor.actions import ActionDispatcher, HAClient
 from executor.config import (
     ControllerConfig,
@@ -25,12 +23,13 @@ from executor.config import (
     ExcessPVSinkEntry,
     ExecutorConfig,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
 )
 from executor.engine import ExecutorEngine
 from executor.ev_surplus import PhaseModeController
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 
 @pytest.fixture
@@ -104,7 +103,7 @@ def make_engine(
         max_current_a=16,
         phases=[1, 2, 3],
     )
-    load_balancing = LoadBalancingConfig(
+    load_balancing = lb_config(
         enabled=load_balancing_enabled,
         main_fuse_a=20,
         resume_delay_s=120,
@@ -389,7 +388,7 @@ class TestActivePhaseCountResolution:
     """Task 3.6: commanded phase count, falling back to measured/configured."""
 
     def _engine(self):
-        from executor.engine import EVChargerState, ExecutorEngine
+        from executor.engine import ExecutorEngine
 
         return ExecutorEngine.__new__(ExecutorEngine)
 

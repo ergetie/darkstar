@@ -1,11 +1,11 @@
 import React from 'react'
-import { FuseCharacteristicGraph } from './components/FuseCharacteristicGraph'
 import { useNavigate } from 'react-router-dom'
 import Card from '../../components/Card'
 import { useSettingsForm } from './hooks/useSettingsForm'
 import { SensorUnitContext } from '../../lib/sensorUnits'
 import { SettingsField } from './components/SettingsField'
 import { loadBalancingFieldList, loadBalancingSections } from './types'
+import { parsePoints, PHASE_KEYS } from './protectionPoints'
 import { listChangedFields } from './utils'
 import { isPowerModeEntity, shouldRenderField } from './logic'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -35,8 +35,8 @@ export const LoadBalancingTab: React.FC<{ advancedMode?: boolean }> = ({ advance
     const blocker = useUnsavedChangesGuard(isDirty)
     const hasHiddenSections = loadBalancingSections.some((s) => s.fields.every((f) => f.isAdvanced))
 
-    const anyPhasePowerMode = ['l1', 'l2', 'l3'].some((phase) =>
-        isPowerModeEntity(form[`input_sensors.grid_current_${phase}`], haEntities),
+    const anyPhasePowerMode = parsePoints(form['load_balancing.protection_points']).some((point) =>
+        PHASE_KEYS.some((phase) => isPowerModeEntity(point.phase_sensors?.[phase], haEntities)),
     )
     const formWithComputed = {
         ...form,
@@ -111,21 +111,8 @@ export const LoadBalancingTab: React.FC<{ advancedMode?: boolean }> = ({ advance
                                             return (
                                                 <SettingsField
                                                     key={field.key}
-                                                    field={
-                                                        field.key === 'load_balancing.fuse_safety_percent'
-                                                            ? {
-                                                                  ...field,
-                                                                  placeholder:
-                                                                      form['load_balancing.fuse_preset'] === 'diazed_gg'
-                                                                          ? '65'
-                                                                          : '80',
-                                                              }
-                                                            : field
-                                                    }
-                                                    value={
-                                                        form[field.key] ||
-                                                        (field.key === 'load_balancing.fuse_preset' ? 'typ_c' : '')
-                                                    }
+                                                    field={field}
+                                                    value={form[field.key] || ''}
                                                     onChange={handleChange}
                                                     error={fieldErrors[field.key]}
                                                     haEntities={haEntities}
@@ -136,7 +123,6 @@ export const LoadBalancingTab: React.FC<{ advancedMode?: boolean }> = ({ advance
                                             )
                                         })}
                                     </div>
-                                    {section.title === 'Overload Handling' && <FuseCharacteristicGraph form={form} />}
                                 </Card>
                             </motion.div>
                         </AnimatePresence>

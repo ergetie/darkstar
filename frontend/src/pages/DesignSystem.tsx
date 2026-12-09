@@ -5,7 +5,7 @@
  * Uses actual CSS classes from index.css for live preview.
  */
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import ThemeToggle from '../components/ThemeToggle'
 import ChartCard from '../components/ChartCard'
 import Select from '../components/ui/Select'
@@ -15,12 +15,122 @@ import Switch from '../components/ui/Switch'
 import SocStepper from '../components/ui/SocStepper'
 import QuickAction, { QuickActionChips, QuickActionSection } from '../components/ui/QuickAction'
 import CostSeriesChart from '../components/CostSeriesChart'
+import LoadBalancerCompactView from '../components/LoadBalancerCompactView'
+import LoadBalancerPanel from '../components/LoadBalancerPanel'
+import { panelFixtures } from '../lib/loadBalancerFixtures'
+import type { GiveWayOrderEntry, LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
+import { displayTimeZone } from '../lib/timezone'
 import type { CostSeriesResponse, GridOnlyComparison } from '../lib/api'
 import { BatteryCharging, Flame } from 'lucide-react'
 import { useToast } from '../lib/useToast'
-import { displayTimeZone } from '../lib/timezone'
+
+/** Static balancer statuses for the fuse radar showcase. */
+function radarPoint(
+    id: string,
+    name: string,
+    rating: number,
+    amps: number[],
+    heat: number[],
+    heatState: LoadBalancerPointStatus['phase_heat_state'],
+): LoadBalancerPointStatus {
+    return {
+        id,
+        name,
+        position: id === 'grid' ? 'grid' : 'house',
+        rating_a: rating,
+        phase_current_a: { 1: amps[0], 2: amps[1], 3: amps[2] },
+        phase_headroom_a: {},
+        phase_heat_percent: { 1: heat[0], 2: heat[1], 3: heat[2] },
+        phase_heat_state: heatState,
+        fuse_safety_percent: 80,
+        stale: false,
+    }
+}
+
+function radarStatus(
+    state: string,
+    points: LoadBalancerPointStatus[],
+    tesla: { setpoint_a: number; planned_target_a: number },
+): LoadBalancerStatusResponse {
+    return {
+        enabled: true,
+        state,
+        reason: '',
+        main_fuse_a: points[0].rating_a,
+        phase_current_a: points[0].phase_current_a,
+        phase_headroom_a: {},
+        target_margin_percent: 85,
+        tick_interval_s: 300,
+        ev: [
+            {
+                charger_id: 'tesla',
+                charger_name: 'Tesla',
+                state: state === 'throttling' ? 'throttling' : 'idle',
+                reason: '',
+                ...tesla,
+            },
+        ],
+        shed: [
+            {
+                load_id: 'Water',
+                device_type: 'water_heater',
+                shed: true,
+                actively_shedding: false,
+                reason: 'Planned off',
+            },
+        ],
+        battery: { planned_w: 0, cap_w: 0, state: 'idle', reason: '', phases: [1, 2, 3] },
+        points,
+        worst_point: points[0].id,
+    }
+}
+
+const RADAR_STATES: { title: string; status: LoadBalancerStatusResponse }[] = [
+    {
+        title: 'Nominal',
+        status: radarStatus(
+            'idle',
+            [
+                radarPoint('grid', 'Grid', 16, [4.6, 5.1, 4.3], [5, 6, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+                radarPoint('house', 'House', 20, [8.2, 7.8, 8.5], [9, 8, 10], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+            ],
+            { setpoint_a: 10, planned_target_a: 10 },
+        ),
+    },
+    {
+        title: 'Overload + heat 50%',
+        status: radarStatus(
+            'idle',
+            [
+                radarPoint('grid', 'Grid', 16, [4.2, 17.5, 2.1], [4, 50, 2], { 1: 'cold', 2: 'heating', 3: 'cold' }),
+                radarPoint('house', 'House', 20, [14.8, 7.2, 3.5], [18, 6, 3], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+            ],
+            { setpoint_a: 10, planned_target_a: 10 },
+        ),
+    },
+    {
+        title: 'Relieving, heat 82%',
+        status: radarStatus(
+            'throttling',
+            [
+                radarPoint('grid', 'Grid', 16, [5.0, 17.8, 3.4], [8, 82, 5], { 1: 'cold', 2: 'holding', 3: 'cold' }),
+                radarPoint('house', 'House', 20, [15.4, 7.6, 4.2], [26, 7, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+            ],
+            { setpoint_a: 10, planned_target_a: 16 },
+        ),
+    },
+]
+
+const PANEL_ORDER: GiveWayOrderEntry[] = [
+    { kind: 'battery', id: '' },
+    { kind: 'shed', id: 'Water' },
+    { kind: 'charger', id: 'tesla' },
+]
 
 export default function DesignSystem() {
+    const [historyNow] = useState(() => Date.now())
+    const panels = useMemo(() => panelFixtures(historyNow), [historyNow])
+    const [panelHours, setPanelHours] = useState(6)
     const { toast } = useToast()
     const [toggleActive, setToggleActive] = useState(false)
     const [stepperValue, setStepperValue] = useState(50)
@@ -753,6 +863,61 @@ export default function DesignSystem() {
                                         grid_only_comparison: comparison,
                                     } as CostSeriesResponse
                                 }
+                            />
+                        </div>
+                    ))}
+                </div>
+            </section>
+
+            {/* Fuse radar */}
+            <section>
+                <h2 className="text-2xl font-semibold text-text mb-4">Fuse Radar</h2>
+                <p className="text-muted text-sm mb-4">
+                    Tri-phase radar per protection point: the triangle is the current of L1, L2 and L3 against the fuse
+                    rating (solid ring); the dashed ring is the ramp-up target. The arc around each spoke is the
+                    estimated fuse heat. Mint is comfortable, gold is watching, coral is over the rating or at the
+                    intervention heat. Glow only in dark mode.
+                </p>
+                <div className="flex flex-wrap gap-ds-6">
+                    {RADAR_STATES.map(({ title, status }) => (
+                        <div key={title} data-testid={`radar-showcase-${title}`}>
+                            <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">{title}</div>
+                            <div className="h-[300px] w-[400px] overflow-hidden rounded-ds-lg bg-surface shadow-float">
+                                <LoadBalancerCompactView status={status} />
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </section>
+
+            {/* Executor load balancer panel */}
+            <section data-testid="showcase-executor">
+                <h2 className="text-2xl font-semibold text-text mb-4">Executor Load Balancer Panel</h2>
+                <p className="text-muted text-sm mb-4">
+                    One panel per balancer: state badge and freshness, a plain-language reason, a radar and history
+                    chart per protection point (phase identity colours L1 cyan, L2 violet, L3 pink; status shown by
+                    zones: coral above the rating, a faint gold band between the ramp-up target and the rating; heat
+                    strip coral from the point's action level), the device actions lanes and the give-way chips with
+                    their reasons. Hover or touch a chart for the crosshair; hover, focus or tap a chip for its reason.
+                </p>
+                <div className="space-y-ds-6">
+                    {panels.map((panel) => (
+                        <div key={panel.key} data-testid={`panel-showcase-${panel.key}`}>
+                            <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">
+                                {panel.title}
+                            </div>
+
+                            <LoadBalancerPanel
+                                status={panel.status}
+                                history={panel.history}
+                                hours={panelHours}
+                                onHoursChange={setPanelHours}
+                                nowMs={historyNow}
+                                axisEndMs={historyNow}
+                                ageSeconds={6}
+                                feedStale={false}
+                                order={panel.key === 'disabled' ? null : PANEL_ORDER}
+                                timeZone={displayTimeZone()}
                             />
                         </div>
                     ))}

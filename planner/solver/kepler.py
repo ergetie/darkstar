@@ -353,8 +353,10 @@ class KeplerSolver:
             {p for c in phase_limited_chargers for p in c.phases}
             | {p for w in phase_limited_heaters for p in w.phases}
         )
+        house_limit_kw: float | None = None if benchmark is not None else config.max_house_phase_kw
         if not phase_limited_chargers and not phase_limited_heaters:
             phase_limit_kw = None
+            house_limit_kw = None
         # Slack on per-phase rows of slots with a forced-on phase-limited heater
         phase_slack: list[Any] = []
         # Only live-plugged chargers block battery discharge. An away car's plan
@@ -814,7 +816,7 @@ class KeplerSolver:
             # real share, power / len(phases) on its own lines. Hard, but the EV and
             # heater can drop to 0 and load_shedding absorbs any remainder. Rows of
             # slots with a forced-on heater (force_on_slots) get a penalised slack.
-            if phase_limit_kw is not None:
+            if phase_limit_kw is not None or house_limit_kw is not None:
                 # Only chargers that can draw in this slot (not past deadline,
                 # time left in the slot). Heaters have no deadline. With no active
                 # device, the remainder (net import / 3) is not a phase risk.
@@ -828,7 +830,25 @@ class KeplerSolver:
                     w.force_on_slots is not None and t in w.force_on_slots
                     for w in phase_limited_heaters
                 )
-                seen_rows: set[tuple[float, ...]] = set()
+                seen_rows: set[tuple[str, tuple[float, ...]]] = set()
+                # Grid row: net import (includes battery grid charging). House row:
+                # the modelled house load only (battery charge excluded), whatever
+                # supplies it (grid, PV or battery).
+                limit_rows: list[tuple[str, float, Any]] = []
+                if phase_limit_kw is not None:
+                    limit_rows.append(("phase", phase_limit_kw, grid_import[t] - grid_export[t]))
+                if house_limit_kw is not None:
+                    limit_rows.append(
+                        (
+                            "house",
+                            house_limit_kw,
+                            s.load_kwh
+                            + water_load_kwh
+                            + total_ev_energy_t
+                            + custom_entity_load_kwh
+                            + ev_surplus_load_kwh,
+                        )
+                    )
                 for line in phase_limit_lines:
                     ev_shares: tuple[float, ...] = tuple(
                         1.0 / len(c.phases) if line in c.phases else 0.0 for c in active_chargers
@@ -838,10 +858,9 @@ class KeplerSolver:
                         for w in phase_limited_heaters
                     )
                     row_key: tuple[float, ...] = ev_shares + wh_shares
-                    # No device on this line, or identical coefficients: no new row
-                    if not any(row_key) or row_key in seen_rows:
+                    # No device on this line: no row
+                    if not any(row_key):
                         continue
-                    seen_rows.add(row_key)
                     phase_terms: list[Any] = []
                     for charger, share in zip(active_chargers, ev_shares, strict=True):
                         d = charger.id
@@ -855,13 +874,24 @@ class KeplerSolver:
                             water_boost[heater.id][t] if heater.id in water_boost else 0
                         )
                         phase_terms.append((share - 1.0 / 3.0) * heater.power_kw * h * wh_on)
-                    row_slack: Any = 0
-                    if forced_heater_in_slot:
-                        row_slack = pulp.LpVariable(f"phase_slack_{t}_{line}", lowBound=0.0)  # type: ignore[reportUnknownMemberType]
-                        phase_slack.append(row_slack)
-                    prob += (grid_import[t] - grid_export[t]) / 3.0 + pulp.lpSum(
-                        phase_terms
-                    ) <= phase_limit_kw * h + row_slack
+                    for row_kind, row_limit_kw, row_base in limit_rows:
+                        # Identical coefficients: no new row
+                        if (row_kind, row_key) in seen_rows:
+                            continue
+                        seen_rows.add((row_kind, row_key))
+                        row_slack: Any = 0
+                        # The base load alone may exceed the house limit: keep the
+                        # row feasible with a penalised slack (as for forced heaters).
+                        if forced_heater_in_slot or (
+                            row_kind == "house" and s.load_kwh / 3.0 > row_limit_kw * h
+                        ):
+                            row_slack = pulp.LpVariable(  # type: ignore[reportUnknownMemberType]
+                                f"{row_kind}_slack_{t}_{line}", lowBound=0.0
+                            )
+                            phase_slack.append(row_slack)
+                        prob += (
+                            row_base / 3.0 + pulp.lpSum(phase_terms) <= row_limit_kw * h + row_slack
+                        )
 
             # Inverter AC output limit with PV routing (dc_coupled / ac_coupled)
             if pv_routing_active:

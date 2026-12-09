@@ -13,7 +13,7 @@ import { useToast } from '../../../lib/useToast'
 import { BaseField, HaEntity, InverterProfile, standardInverterKeys } from '../types'
 import { buildFormState, buildPatch, evChargerArrayError, getDeepValue } from '../utils'
 import { rulesError } from '../transferFees'
-import { fuseCurveError } from '../fuseCurve'
+import { parsePoints, pointsError } from '../protectionPoints'
 import {
     HEATER_ERROR_PREFIX,
     getPendingHeaterErrors,
@@ -264,10 +264,15 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
                 return errors
             }
 
-            if (field.type === 'fuse_curve') {
-                const curveError =
-                    currentForm['load_balancing.fuse_preset'] === 'custom' ? fuseCurveError(value) : undefined
-                if (curveError) errors[key] = curveError
+            if (field.type === 'protection_points') {
+                const mainFuse = Number(
+                    (config?.system as { grid?: { main_fuse_a?: unknown } } | undefined)?.grid?.main_fuse_a,
+                )
+                const pointError = pointsError(
+                    parsePoints(value),
+                    Number.isFinite(mainFuse) && mainFuse > 0 ? mainFuse : null,
+                )
+                if (pointError) errors[key] = pointError
                 return errors
             }
 
@@ -341,12 +346,6 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
                 setFieldErrors((errs) => {
                     const updated = { ...errs, ...newErrors }
                     if (!newErrors[key]) delete updated[key]
-                    if (key === 'load_balancing.fuse_preset') {
-                        const curveKey = 'load_balancing.fuse_custom_points'
-                        const curveErrors = validateField(curveKey, next[curveKey] ?? '', next)
-                        delete updated[curveKey]
-                        Object.assign(updated, curveErrors)
-                    }
                     if (key === 'water_heaters') {
                         // Heater edits invalidate earlier server-side heater errors.
                         for (const k of Object.keys(updated)) {
@@ -428,7 +427,7 @@ export function useSettingsForm(baseFields: BaseField[], profiles: InverterProfi
             // Blocking EV charger checks run on save too, not only when the field was edited
             const evArrayErrors: Record<string, string> = {}
             fields.forEach((field) => {
-                if (field.type === 'fuse_curve') {
+                if (field.type === 'protection_points' && form['load_balancing.enabled'] === 'true') {
                     Object.assign(evArrayErrors, validateField(field.key, form[field.key] ?? '', form))
                 }
                 if (field.type === 'entity_array' && field.entityType === 'ev_charger') {

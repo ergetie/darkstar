@@ -11,7 +11,7 @@ from backend.api.routers.config import (
     _validate_phase_1_line,
 )
 from backend.config_migration import _migrate_target_margin
-from executor.config import load_executor_config
+from executor.config import load_executor_config, validate_fuse_settings
 from executor.goal_risk import pause_puts_goal_at_risk
 
 
@@ -118,11 +118,12 @@ class TestTargetMarginMigration:
 
 class TestSaveValidation:
     def test_invalid_safety_names_key_and_range(self):
-        issues = _validate_graceful_degradation_ranges({"fuse_safety_percent": 120})
-        assert len(issues) == 1
-        assert issues[0]["severity"] == "error"
-        assert "load_balancing.fuse_safety_percent" in issues[0]["message"]
-        assert "50-100" in issues[0]["message"]
+        errors = validate_fuse_settings(
+            {"fuse_safety_percent": 120}, "load_balancing.protection_points[main]"
+        )
+        assert len(errors) == 1
+        assert "load_balancing.protection_points[main].fuse_safety_percent" in errors[0]
+        assert "50-100" in errors[0]
 
     def test_invalid_resume_confirm_names_key_and_range(self):
         issues = _validate_graceful_degradation_ranges({"resume_confirm_s": 2})

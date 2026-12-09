@@ -285,6 +285,9 @@ class _RetentionRule:
 _RULES = {
     "execution_log": _RetentionRule("executor", "history_retention_days", 30, 7, False),
     "planner_debug": _RetentionRule("learning", "planner_debug_retention_days", 14, 1, False),
+    "protection_history": _RetentionRule(
+        "executor", "protection_history_retention_days", 14, 1, False
+    ),
     "s_index_history": _RetentionRule("learning", "s_index_history_retention_days", 365, 90, False),
     "learning": _RetentionRule("learning", "retention_days", 0, 400, True),
     "price_forecasts": _RetentionRule("learning", "price_forecast_retention_days", 0, 400, True),
@@ -324,6 +327,7 @@ class RetentionConfig:
 
     execution_log_days: int = _RULES["execution_log"].default
     planner_debug_days: int = _RULES["planner_debug"].default
+    protection_history_days: int = _RULES["protection_history"].default
     s_index_history_days: int = _RULES["s_index_history"].default
     learning_days: int = _RULES["learning"].default
     price_forecast_days: int = _RULES["price_forecasts"].default
@@ -345,6 +349,7 @@ class RetentionConfig:
         return cls(
             execution_log_days=read("execution_log"),
             planner_debug_days=read("planner_debug"),
+            protection_history_days=read("protection_history"),
             s_index_history_days=read("s_index_history"),
             learning_days=read("learning"),
             price_forecast_days=read("price_forecasts"),
@@ -365,6 +370,8 @@ _NAIVE_UTC = "naive_utc"  # 'YYYY-MM-DD HH:MM:SS.ffffff' (SQLAlchemy DateTime)
 _PRUNE_TARGETS = (
     ("execution_log", "executed_at", _LOCAL, "execution_log_days"),
     ("planner_debug", "created_at", _UTC, "planner_debug_days"),
+    ("protection_point_samples", "sampled_at", _UTC, "protection_history_days"),
+    ("load_balancer_device_samples", "sampled_at", _UTC, "protection_history_days"),
     ("s_index_history", "created_at", _UTC, "s_index_history_days"),
     ("slot_observations", "slot_start", _LOCAL, "learning_days"),
     ("slot_plans", "slot_start", _LOCAL, "learning_days"),

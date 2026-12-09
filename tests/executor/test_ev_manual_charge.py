@@ -23,6 +23,7 @@ from backend.learning.models import Base
 from executor.config import EVChargerDeviceConfig, ExecutorConfig, LoadBalancingConfig
 from executor.engine import EV_MANUAL_CHARGE_STATE_KEY, ExecutorEngine, ManualCharge
 from executor.override import SlotPlan, SystemState
+from tests.executor.lb_config import lb_config
 
 TZ = pytz.timezone("Europe/Stockholm")
 
@@ -310,7 +311,7 @@ class TestKeepsChargerOn:
             temp_schedule,
             temp_db,
             [current_charger()],
-            load_balancing=LoadBalancingConfig(enabled=True, main_fuse_a=32),
+            load_balancing=lb_config(enabled=True, main_fuse_a=32),
         )
         start(engine, "goe", current_a=12)
         engine._ev_surplus_targets = {"goe": 6}  # would lower it — must be ignored
@@ -350,7 +351,7 @@ class TestSafetyPrecedence:
             temp_schedule,
             temp_db,
             [current_charger()],
-            load_balancing=LoadBalancingConfig(enabled=True, main_fuse_a=32),
+            load_balancing=lb_config(enabled=True, main_fuse_a=32),
         )
         start(engine, "goe")
         now = datetime.now(TZ)

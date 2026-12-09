@@ -26,8 +26,9 @@ from executor.config import (
     LoadBalancingConfig,
 )
 from executor.controller import make_decision
-from executor.engine import EVChargerState, ExecutorEngine
+from executor.engine import ExecutorEngine
 from executor.override import SlotPlan, SystemState
+from tests.executor.lb_config import lb_config
 
 
 @pytest.fixture
@@ -164,7 +165,7 @@ class TestCurrentChargerKeepOnMinimumCurrent:
             temp_schedule,
             temp_db,
             charger,
-            load_balancing=LoadBalancingConfig(enabled=True, main_fuse_a=32, ramp_up_window_s=0),
+            load_balancing=lb_config(enabled=True, main_fuse_a=32, ramp_up_window_s=0),
         )
 
         tz = pytz.timezone("Europe/Stockholm")

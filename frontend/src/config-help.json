@@ -80,6 +80,7 @@
     "executor.interval_seconds": "How often to run (default: 1 minute)",
     "executor.pause_reminder_minutes": "Notify if paused longer than this",
     "executor.history_retention_days": "Keep execution history for N days",
+    "executor.protection_history_retention_days": "Keep the per-minute protection point current and heat history for N days (at least 1; pruned daily in the background)",
     "executor.automation_toggle_entity": "Master enable/disable switch",
     "executor.manual_override_entity": "Manual override active flag",
     "executor.inverter.work_mode_entity": "Inverter mode selector",

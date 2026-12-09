@@ -169,10 +169,18 @@ CONFIG = {
     ],
     "water_heaters": [{"enabled": True, "sensor": "sensor.wh"}],
     "load_balancing": {
+        "enabled": True,
+        "protection_points": [
+            {
+                "id": "main",
+                "phase_sensors": {"l1": "sensor.pt_l1", "l2": "sensor.pt_l2", "l3": ""},
+            },
+            {"id": "house", "phase_sensors": {"l1": "sensor.house_l1"}},
+        ],
         "loads": [
             {"device_type": "custom_entity", "power_sensor": "sensor.shed"},
             {"device_type": "water_heater", "power_sensor": "sensor.ignored"},
-        ]
+        ],
     },
 }
 
@@ -191,6 +199,9 @@ def _states(unit=None, **units):
         "sensor.wh",
         "sensor.shed",
         "sensor.ignored",
+        "sensor.pt_l1",
+        "sensor.pt_l2",
+        "sensor.house_l1",
     }
     return {n: {"state": "100", "unit_of_measurement": units.get(n, unit)} for n in names}
 
@@ -210,7 +221,27 @@ class TestRegistry:
             ("ev_phase_power", "ev_chargers.0.phase_sensor_l1", "sensor.ev_l1"),
             ("water_power", "water_heaters.0.sensor", "sensor.wh"),
             ("load_device_power", "load_balancing.loads.0.power_sensor", "sensor.shed"),
+            (
+                "point_phase_power",
+                "load_balancing.protection_points.0.phase_sensors.l1",
+                "sensor.pt_l1",
+            ),
+            (
+                "point_phase_power",
+                "load_balancing.protection_points.0.phase_sensors.l2",
+                "sensor.pt_l2",
+            ),
+            (
+                "point_phase_power",
+                "load_balancing.protection_points.1.phase_sensors.l1",
+                "sensor.house_l1",
+            ),
         }
+
+    def test_point_sensors_apply_only_while_load_balancing_is_enabled(self):
+        config = {**CONFIG, "load_balancing": {**CONFIG["load_balancing"], "enabled": False}}
+        assert "sensor.pt_l1" not in power_sensors.referenced_entity_ids(config)
+        assert "sensor.pt_l1" in power_sensors.referenced_entity_ids(config, active_only=False)
 
     def test_inactive_entries_are_included_on_request(self):
         everything = power_sensors.referenced_entity_ids(CONFIG, active_only=False)
@@ -241,6 +272,9 @@ class TestComputeUnitNeeded:
             "ev_chargers.0.sensor",
             "water_heaters.0.sensor",
             "load_balancing.loads.0.power_sensor",
+            "load_balancing.protection_points.0.phase_sensors.l1",
+            "load_balancing.protection_points.0.phase_sensors.l2",
+            "load_balancing.protection_points.1.phase_sensors.l1",
         }
         pv = next(n for n in needed if n["entity_id"] == "sensor.pv")
         assert pv == {

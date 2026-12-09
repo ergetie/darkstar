@@ -7,9 +7,6 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tests.executor.fake_relief import InstantRelief
-
-from executor.config import LoadBalancingConfig
 from executor.load_balancer import (
     BALANCER_TRACE_TICKS,
     BATTERY_FLAP_KEY,
@@ -18,9 +15,10 @@ from executor.load_balancer import (
     EVBalancerInput,
     LoadBalancer,
     PendingLedger,
-    Relief,
     ShedLoadInput,
 )
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 T0 = datetime(2026, 10, 21, 12, 0, 0)
 TICK_S = 5
@@ -31,9 +29,9 @@ STEP_W = 3 * V  # one ampere on each of the three battery phases
 def make_lb(**overrides) -> LoadBalancer:
     """20 A fuse, 90 % target (18 A), no averaging window: the room gate is
     exercised without warm-up ticks."""
-    cfg = LoadBalancingConfig(
+    cfg = lb_config(
         enabled=True,
-        main_fuse_a=20,
+        main_fuse_a=overrides.pop("main_fuse_a", 20),
         resume_delay_s=120,
         target_margin_percent=90,
         ramp_up_window_s=0,
@@ -355,7 +353,7 @@ class TestBatteryCutIndependentOfMeasuredCharge:
         )
         assert status.battery_output.cap_w < 6000.0
         assert not status.shed_outputs[0].shed
-        assert lb._pool[1] < 0  # no fictional measured relief
+        assert lb.points[0].pool[1] < 0  # no fictional measured relief
 
     def test_measured_voltage_converts_watts_to_amperes(self):
         lb = make_lb()
@@ -421,14 +419,14 @@ class TestFreshSampleRule:
         for sec in (0, 30):
             t = T0 + timedelta(seconds=sec)
             lb.tick(t, grid(5.0), fresh(t), [])
-        assert lb._response_timeout_s(1) == 15.0
+        assert lb._response_timeout_s(lb.points[0], 1) == 15.0
 
     def test_response_timeout_is_two_detected_intervals(self):
         lb = make_lb()
         for sec in (0, 3, 6, 9):
             t = T0 + timedelta(seconds=sec)
             lb.tick(t, grid(5.0), fresh(t), [])
-        assert lb._response_timeout_s(1) == pytest.approx(6.0)
+        assert lb._response_timeout_s(lb.points[0], 1) == pytest.approx(6.0)
 
     def test_urgent_overload_still_waits_for_prior_response(self):
         lb = make_lb()
@@ -842,9 +840,7 @@ class TestPlannedSwitches:
     def test_phase_return_waits_while_relief_is_called_on_a_phase(self):
         lb = make_lb()
         lb._relief_trigger.hot = {2}
-        charger = EVBalancerInput(
-            "goe", [1], 6, 6, 6, 16, measured_a=6, return_to_phases=[1, 2, 3]
-        )
+        charger = EVBalancerInput("goe", [1], 6, 6, 6, 16, measured_a=6, return_to_phases=[1, 2, 3])
         status = lb.tick(T0, grid(6, 5, 5), fresh(T0), [charger])
         assert not status.ev_outputs[0].return_3p_requested
         lb._relief_trigger.hot = set()

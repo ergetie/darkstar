@@ -1,15 +1,17 @@
 import asyncio
 import logging
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from ruamel.yaml import YAML
 
 from backend.config_migration import update_config
+from executor.device_history import read_device_history
+from executor.protection_history import MAX_HISTORY_HOURS, read_history
 
 if TYPE_CHECKING:
     from executor import ExecutorEngine
@@ -117,6 +119,54 @@ async def get_load_balancer_status(executor: ExecutorDep) -> dict[str, Any]:
     """Return the latest load-balancer tick result (same shape as the
     `load_balancing` key in the live-metrics WebSocket payload)."""
     return executor.get_load_balancer_status()
+
+
+@router.get(
+    "/api/executor/load-balancer/history",
+    summary="Get Protection Point History",
+    description=(
+        "Per-minute phase current and fuse heat of the protection points, bucketed "
+        "to about 600 buckets per point (fuse-protection-points), plus the per-device "
+        "balancer action history in `devices`."
+    ),
+)
+async def get_load_balancer_history(
+    executor: ExecutorDep,
+    hours: Annotated[int, Query(ge=1, le=MAX_HISTORY_HOURS)] = 24,
+    point_id: str | None = None,
+) -> dict[str, Any]:
+    """History per configured point (and per removed point that still has samples)."""
+    if not executor.history:
+        return {"hours": hours, "points": [], "devices": []}
+    configured: dict[str, dict[str, Any]] = {
+        point.id: {
+            "name": point.name or point.id,
+            "rating_a": point.rating_a,
+            "safety_percent": point.effective_safety_percent,
+        }
+        for point in executor.config.load_balancing.protection_points
+    }
+    try:
+        points = await asyncio.to_thread(
+            read_history,
+            executor.history,
+            hours=hours,
+            point_id=point_id,
+            now=datetime.now(UTC),
+            configured=configured,
+        )
+    except Exception:
+        logger.exception("Error reading protection point history")
+        raise HTTPException(500, "Protection point history could not be read") from None
+    try:
+        devices = await asyncio.to_thread(
+            read_device_history, executor.history, hours=hours, now=datetime.now(UTC)
+        )
+    except Exception:
+        # The device lanes are additive: the points stay available without them.
+        logger.exception("Error reading load balancer device history")
+        devices = []
+    return {"hours": hours, "points": points, "devices": devices}
 
 
 @router.post(

@@ -161,6 +161,11 @@ DEPRECATED_NESTED_KEYS = {
         # recorder-slot-aligned-energy: slot energy is integrated from power history, so
         # the cumulative energy counters are never read. _migrate_synthetic_load() moves a
         # legacy numeric total_load_consumption to synthetic_daily_load_kwh first.
+        # fuse-protection-points: the single-fuse phase sensors became the
+        # first protection point's phase_sensors (_migrate_protection_points).
+        "grid_current_l1",
+        "grid_current_l2",
+        "grid_current_l3",
         "total_pv_production",
         "total_load_consumption",
         "total_grid_import",
@@ -189,6 +194,13 @@ DEPRECATED_NESTED_KEYS = {
         "error_correction_enabled",
     ],
     "load_balancing": [
+        # fuse-protection-points: the single-fuse settings became the first
+        # protection point (_migrate_protection_points copies them first).
+        "protected_fuse_a",
+        "fuse_preset",
+        "fuse_safety_percent",
+        "fuse_custom_points",
+        "phase_sign",
         # load-balancing-completion: replaced (together with loads[].priority)
         # by the ordered give_way_order[] list. _migrate_give_way_order() reads
         # it first to build the new order.
@@ -739,6 +751,131 @@ def _remove_dead_load_safety_margin(config: dict[str, Any]) -> tuple[dict[str, A
     if changed:
         logger.info("🔄 Removed unused load_safety_margin_percent setting")
     return config, changed
+
+
+_LEGACY_FUSE_LB_KEYS = (
+    "protected_fuse_a",
+    "fuse_preset",
+    "fuse_safety_percent",
+    "fuse_custom_points",
+    "phase_sign",
+)
+_LEGACY_FUSE_SENSOR_KEYS = ("grid_current_l1", "grid_current_l2", "grid_current_l3")
+_LEGACY_DEFAULT_CUSTOM_POINTS = ((130.0, 1200.0), (300.0, 4.0))
+
+
+def _legacy_fuse_shows_intent(lb: dict[str, Any], sensors: dict[str, Any]) -> bool:
+    """Whether the single-fuse configuration differs from the shipped, never-configured one."""
+    if any(
+        isinstance(sensors.get(k), str) and sensors[k].strip() for k in _LEGACY_FUSE_SENSOR_KEYS
+    ):
+        return True
+    if lb.get("protected_fuse_a") is not None or lb.get("enabled") is True:
+        return True
+    if lb.get("fuse_preset", "typ_c") != "typ_c" or lb.get("fuse_safety_percent") is not None:
+        return True
+    if lb.get("phase_sign", "import_positive") != "import_positive":
+        return True
+    custom: Any = lb.get("fuse_custom_points")
+    if isinstance(custom, list):
+        try:
+            current = tuple(
+                (float(p["overload_percent"]), float(p["time_s"]))
+                for p in sorted(
+                    cast("list[dict[str, Any]]", custom), key=lambda p: p["overload_percent"]
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            return True
+        if current != _LEGACY_DEFAULT_CUSTOM_POINTS:
+            return True
+    return False
+
+
+def _migrate_protection_points(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Turn the single-fuse configuration into the first protection point.
+
+    The point is always ``main`` with position ``unspecified`` (the old sensors
+    may measure grid or house current, which cannot be known) and an explicit
+    ``rating_a``: ``protected_fuse_a`` when valid, else ``system.grid.main_fuse_a``.
+    Sensors, sign, preset, safety and custom points are copied; every device is
+    carried. The legacy keys are then removed. With a non-empty
+    ``protection_points`` only leftover legacy keys are dropped (the list wins);
+    a never-configured install gets no point. Idempotent.
+    """
+    lb_raw: Any = config.get("load_balancing")
+    sensors_raw: Any = config.get("input_sensors")
+    lb = cast("dict[str, Any]", lb_raw) if isinstance(lb_raw, dict) else {}
+    sensors = cast("dict[str, Any]", sensors_raw) if isinstance(sensors_raw, dict) else {}
+    present_lb = [k for k in _LEGACY_FUSE_LB_KEYS if k in lb]
+    present_sensors = [k for k in _LEGACY_FUSE_SENSOR_KEYS if k in sensors]
+    if not present_lb and not present_sensors:
+        return config, False
+
+    existing: Any = lb.get("protection_points")
+    if not (isinstance(existing, list) and existing) and _legacy_fuse_shows_intent(lb, sensors):
+        point: dict[str, Any] = {
+            "id": "main",
+            "name": "Protected fuse",
+            "position": "unspecified",
+        }
+        system_raw: Any = config.get("system")
+        grid_raw: Any = (
+            cast("dict[str, Any]", system_raw).get("grid") if isinstance(system_raw, dict) else None
+        )
+        main_fuse: Any = (
+            cast("dict[str, Any]", grid_raw).get("main_fuse_a")
+            if isinstance(grid_raw, dict)
+            else None
+        )
+        protected: Any = lb.get("protected_fuse_a")
+        rating = protected if protected is not None else main_fuse
+        if (
+            isinstance(rating, int | float)
+            and not isinstance(rating, bool)
+            and 1 <= rating <= 125
+            and float(rating).is_integer()
+        ):
+            point["rating_a"] = int(rating)
+        else:
+            logger.warning(
+                "Migration: no valid protected rating (protected_fuse_a=%r, "
+                "system.grid.main_fuse_a=%r); the migrated protection point has no rating_a",
+                protected,
+                main_fuse,
+            )
+        point["phase_sensors"] = {
+            "l1": str(sensors.get("grid_current_l1") or ""),
+            "l2": str(sensors.get("grid_current_l2") or ""),
+            "l3": str(sensors.get("grid_current_l3") or ""),
+        }
+        point["phase_sign"] = lb.get("phase_sign") or "import_positive"
+        point["fuse_preset"] = lb.get("fuse_preset") or "typ_c"
+        if lb.get("fuse_safety_percent") is not None:
+            point["fuse_safety_percent"] = lb["fuse_safety_percent"]
+        custom: Any = lb.get("fuse_custom_points")
+        if isinstance(custom, list):
+            point["fuse_custom_points"] = [
+                {"overload_percent": c["overload_percent"], "time_s": c["time_s"]}
+                for c in cast("list[dict[str, Any]]", custom)
+                if "overload_percent" in c and "time_s" in c
+            ]
+        point["not_carried"] = []
+        lb["protection_points"] = [point]
+        logger.info(
+            "🔄 Migrated single-fuse settings -> load_balancing.protection_points "
+            f"(point 'main', position unspecified, rating {point.get('rating_a')})"
+        )
+    elif not (isinstance(existing, list) and existing):
+        lb.setdefault("protection_points", [])
+
+    for key in present_lb:
+        del lb[key]
+        logger.info(f"✂️  Removed deprecated key: 'load_balancing.{key}'")
+    for key in present_sensors:
+        del sensors[key]
+        logger.info(f"✂️  Removed deprecated key: 'input_sensors.{key}'")
+    return config, True
 
 
 def _migrate_target_margin(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -1563,6 +1700,12 @@ def _migrate_config(
     if give_way_changes:
         pre_merge_changes = True
 
+    # 2.1e Single-fuse settings -> first protection point (before the selection
+    # materialisation below, which parses load_balancing, and before the sweep)
+    user_config, protection_point_changes = _migrate_protection_points(user_config)
+    if protection_point_changes:
+        pre_merge_changes = True
+
     # Preserve legacy automatic participation once, then respect explicit selection.
     lb_raw: Any = user_config.get("load_balancing")
     if (
@@ -1571,9 +1714,7 @@ def _migrate_config(
     ):
         from executor.config import effective_load_balancing_selection
 
-        user_config["load_balancing"] = effective_load_balancing_selection(
-            user_config, resolve_protected_fuse=False
-        )
+        user_config["load_balancing"] = effective_load_balancing_selection(user_config)
         pre_merge_changes = True
 
     # 2.2 Sweep deprecated keys from user config

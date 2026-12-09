@@ -1,5 +1,12 @@
 import type { ConfigResponse } from '../../lib/api'
 import type { InverterProfile } from '../../pages/settings/types'
+import {
+    MAX_PROTECTION_POINTS,
+    asPoints,
+    gridPointIndex,
+    missingSensors,
+    pointProblems,
+} from '../../pages/settings/protectionPoints'
 
 export type WizardConfig = ConfigResponse & Record<string, unknown>
 
@@ -79,7 +86,33 @@ export function configDiff(beforeConfig: unknown, afterConfig: unknown): ConfigD
         .map((path) => ({ path, before: before[path], after: after[path] }))
 }
 
+/**
+ * What keeps the Fuse protection step from continuing, one text per problem, each naming its
+ * fuse. Empty while load balancing is off. Mirrors the backend validation of enabled load balancing.
+ */
+export function fuseStepProblems(config: unknown): string[] {
+    if (getPath(config, 'load_balancing.enabled') !== true) return []
+    const points = asPoints(getPath(config, 'load_balancing.protection_points'))
+    const rawFuse = getPath(config, 'system.grid.main_fuse_a')
+    const mainFuseA = hasFiniteNumber(rawFuse) ? Number(rawFuse) : null
+    const problems: string[] = []
+    if (gridPointIndex(points) < 0) problems.push('Grid fuse: select the L1, L2 and L3 sensors.')
+    if (points.length > MAX_PROTECTION_POINTS) problems.push(`At most ${MAX_PROTECTION_POINTS} fuses.`)
+    for (const point of points) {
+        const name = point.name || point.id
+        for (const problem of Object.values(pointProblems(point, points, mainFuseA))) {
+            problems.push(`${name}: ${problem}`)
+        }
+        const missing = missingSensors(point)
+        if (missing.length > 0) {
+            problems.push(`${name}: select the ${missing.map((phase) => phase.toUpperCase()).join(', ')} sensor.`)
+        }
+    }
+    return problems
+}
+
 const SETTING_LABELS: Record<string, string> = {
+    'load_balancing.enabled': 'Fuse protection (load balancing)',
     'system.inverter_profile': 'Inverter profile',
     'system.grid_meter_type': 'Grid meter type',
     'system.grid.max_power_kw': 'Grid import limit',
@@ -133,6 +166,19 @@ const SEGMENT_LABELS: Record<string, string> = {
     vat_percent: 'VAT',
     energy_tax_sek: 'Energy tax',
     grid_transfer_fee_sek: 'Grid transfer fee',
+    phase_sensors: 'Phase sensors',
+    phase_sign: 'Import sign',
+    fuse_preset: 'Fuse type',
+    rating_a: 'Rating',
+    position: 'Position',
+    not_carried: 'Not carried',
+    kind: 'Type',
+    id: 'Device',
+    device_type: 'Device type',
+    device_id: 'Device',
+    l1: 'L1',
+    l2: 'L2',
+    l3: 'L3',
 }
 
 const SECTION_LABELS: Record<string, string> = {
@@ -144,6 +190,10 @@ const SECTION_LABELS: Record<string, string> = {
     water_heaters: 'Water heater',
     ev_chargers: 'EV charger',
     solar_arrays: 'Solar array',
+    protection_points: 'Fuse',
+    give_way_order: 'Give-way order',
+    loads: 'Shed load',
+    load_balancing: 'Load balancing',
 }
 
 function humanize(segment: string): string {

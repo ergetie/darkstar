@@ -63,6 +63,7 @@ def temp_schedule(tmp_path):
 @pytest.fixture
 def temp_db(tmp_path):
     from sqlalchemy import create_engine as sa_engine
+
     from backend.learning.models import Base
 
     db_path = str(tmp_path / "test.db")

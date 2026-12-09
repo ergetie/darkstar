@@ -146,7 +146,8 @@ def resolve_max_phase_import_kw(planner_config: dict[str, Any]) -> float | None:
     """Per-phase import limit in kW: the full main fuse rating, or None when unset/invalid.
 
     ``main_fuse_a x nominal voltage / 1000``. Independent of the load balancer's
-    ``target_margin_percent`` and ``protected_fuse_a`` (runtime-only settings).
+    ``target_margin_percent`` and of every protection point's own rating (runtime
+    settings); the ``grid`` point's rating is this same ``main_fuse_a``.
     """
     system: Any = planner_config.get("system") or {}
     grid: Any = system.get("grid") or {}
@@ -157,6 +158,32 @@ def resolve_max_phase_import_kw(planner_config: dict[str, Any]) -> float | None:
     if not fuse > 0 or fuse == float("inf"):
         return None
     return fuse * nominal_voltage_v(planner_config) / 1000.0
+
+
+def resolve_max_house_phase_kw(planner_config: dict[str, Any]) -> float | None:
+    """Per-phase house-load limit in kW from the ``house`` protection point, else None.
+
+    ``rating_a x nominal voltage / 1000``; only while load balancing is enabled
+    and a ``house`` point with a valid rating exists.
+    """
+    lb: Any = planner_config.get("load_balancing")
+    if not isinstance(lb, dict) or cast("dict[str, Any]", lb).get("enabled") is not True:
+        return None
+    points: Any = cast("dict[str, Any]", lb).get("protection_points")
+    if not isinstance(points, list):
+        return None
+    for point in cast("list[Any]", points):
+        if not isinstance(point, dict) or cast("dict[str, Any]", point).get("position") != "house":
+            continue
+        rating_raw: Any = cast("dict[str, Any]", point).get("rating_a")
+        try:
+            rating = float(rating_raw)
+        except (TypeError, ValueError):
+            return None
+        if not 0 < rating < float("inf"):
+            return None
+        return rating * nominal_voltage_v(planner_config) / 1000.0
+    return None
 
 
 # Missed-goal grace penalty (ev-missed-goal-recovery): the grace target is soft
@@ -736,6 +763,7 @@ def config_to_kepler_config(
             else None
         ),
         max_phase_import_kw=resolve_max_phase_import_kw(planner_config),
+        max_house_phase_kw=resolve_max_house_phase_kw(planner_config),
         max_inverter_ac_kw=(
             float(system.get("inverter", {}).get("max_ac_power_kw"))
             if system.get("inverter", {}).get("max_ac_power_kw")

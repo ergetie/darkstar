@@ -619,7 +619,7 @@ class TestLoadBalancingConfig:
 
         lb = config.load_balancing
         assert lb.enabled is False
-        assert lb.main_fuse_a is None
+        assert lb.protection_points == []
         assert lb.resume_delay_s == 120
         assert lb.target_margin_percent == 85.0
         assert lb.ramp_up_window_s == 60
@@ -696,6 +696,13 @@ class TestLoadBalancingConfig:
             "water_heaters": [{"id": "main_tank", "phases": [2]}],
             "load_balancing": {
                 "enabled": True,
+                "protection_points": [
+                    {
+                        "id": "grid",
+                        "position": "grid",
+                        "phase_sensors": {"l1": "sensor.l1", "l2": "sensor.l2", "l3": "sensor.l3"},
+                    }
+                ],
                 "resume_delay_s": 90,
                 "resume_margin_percent": 85,
                 "increase_step_a": 2,
@@ -727,7 +734,7 @@ class TestLoadBalancingConfig:
 
         lb = config.load_balancing
         assert lb.enabled is True
-        assert lb.main_fuse_a == 20
+        assert [p.rating_a for p in lb.protection_points] == [20]
         assert lb.resume_delay_s == 90
         # A user-tuned legacy resume_margin_percent carries over.
         assert lb.target_margin_percent == 85.0

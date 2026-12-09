@@ -237,6 +237,58 @@ class PlannerDebug(Base):
     payload: Mapped[str] = mapped_column(Text)
 
 
+class ProtectionPointSample(Base):
+    """Per-minute current and fuse heat of one protection point (fuse-protection-points)."""
+
+    __tablename__ = "protection_point_samples"
+    __table_args__ = (sa.Index("ix_protection_point_samples_sampled_at", "sampled_at"),)
+
+    # Minute start, UTC ISO ("+00:00"): DST-safe range queries and the prune format.
+    sampled_at: Mapped[str] = mapped_column(String, primary_key=True)
+    point_id: Mapped[str] = mapped_column(String, primary_key=True)
+    current_l1_a: Mapped[float | None] = mapped_column(Float)
+    current_l2_a: Mapped[float | None] = mapped_column(Float)
+    current_l3_a: Mapped[float | None] = mapped_column(Float)
+    peak_l1_a: Mapped[float | None] = mapped_column(Float)
+    peak_l2_a: Mapped[float | None] = mapped_column(Float)
+    peak_l3_a: Mapped[float | None] = mapped_column(Float)
+    heat_l1_pct: Mapped[float | None] = mapped_column(Float)
+    heat_l2_pct: Mapped[float | None] = mapped_column(Float)
+    heat_l3_pct: Mapped[float | None] = mapped_column(Float)
+    rating_a: Mapped[float] = mapped_column(Float)
+    safety_percent: Mapped[float] = mapped_column(Float)
+    relief_active: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    relief_max_a: Mapped[float | None] = mapped_column(Float)
+    stale: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+
+class LoadBalancerDeviceSample(Base):
+    """Per-minute balancer action on one controlled device (load-balancer-executor-redesign).
+
+    Units follow the device type: A for chargers, W for the battery and for the
+    restore power (`measured`) of a shed load, whose `applied` is 1 (on) or 0 (off).
+    """
+
+    __tablename__ = "load_balancer_device_samples"
+    __table_args__ = (sa.Index("ix_load_balancer_device_samples_sampled_at", "sampled_at"),)
+
+    # Minute start, UTC ISO ("+00:00"): DST-safe range queries and the prune format.
+    sampled_at: Mapped[str] = mapped_column(String, primary_key=True)
+    device_key: Mapped[str] = mapped_column(String, primary_key=True)
+    device_type: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    state: Mapped[str | None] = mapped_column(String)
+    planned: Mapped[float | None] = mapped_column(Float)
+    applied: Mapped[float | None] = mapped_column(Float)
+    measured: Mapped[float | None] = mapped_column(Float)
+    phase_mode: Mapped[int | None] = mapped_column(Integer)
+    relief_1p: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    phase_1_line: Mapped[int | None] = mapped_column(Integer)
+    failsafe: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    paused: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    reason: Mapped[str | None] = mapped_column(String)
+
+
 class SIndexHistory(Base):
     __tablename__ = "s_index_history"
 

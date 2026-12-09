@@ -1,24 +1,77 @@
 import { useEffect, useState } from 'react'
-import type { LoadBalancerStatusResponse } from '../lib/api'
+import type { LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
 
-export function useFuseStale(
+/** Points of a status; a response without `points` is treated as its single top-level point. */
+export function statusPoints(status: LoadBalancerStatusResponse | null): LoadBalancerPointStatus[] {
+    if (!status) return []
+    if (status.points && status.points.length > 0) return status.points
+    return [
+        {
+            id: 'main',
+            name: '',
+            position: 'unspecified',
+            rating_a: status.main_fuse_a,
+            phase_current_a: status.phase_current_a,
+            phase_headroom_a: status.phase_headroom_a,
+            phase_heat_percent: status.phase_heat_percent,
+            phase_heat_state: status.phase_heat_state,
+            fuse_safety_percent: status.fuse_safety_percent,
+            heat_sampled_at: status.heat_sampled_at,
+        },
+    ]
+}
+
+/** The point closest to its limit (status.worst_point), else the first. */
+export function worstPoint(status: LoadBalancerStatusResponse): LoadBalancerPointStatus | undefined {
+    const points = statusPoints(status)
+    return points.find((p) => p.id === status.worst_point) ?? points.find((p) => p.worst) ?? points[0]
+}
+
+function sampleAgeStale(
+    sampledAtIso: string | null | undefined,
+    now: number,
+    tickIntervalS: number | undefined,
+): boolean {
+    const sampledAt = sampledAtIso ? Date.parse(sampledAtIso) : NaN
+    return Number.isFinite(sampledAt) && (now - sampledAt) / 1000 > Math.max(3 * (tickIntervalS ?? 300), 15)
+}
+
+/**
+ * Stale flag per point id. A point is stale when the feed is stale, the backend
+ * reports it stale, its phase heat is frozen or its heat snapshot is too old; a
+ * fresh point is never marked stale because another one is.
+ */
+export function usePointStale(
     status: LoadBalancerStatusResponse | null,
     feedStale = false,
     includePhase = true,
-): boolean {
+): Record<string, boolean> {
     const [now, setNow] = useState(() => Date.now())
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
     }, [])
-    const sampledAt = status?.heat_sampled_at ? Date.parse(status.heat_sampled_at) : NaN
-    return (
-        Boolean(status?.enabled) &&
-        (feedStale ||
-            (includePhase && Object.values(status?.phase_heat_state ?? {}).includes('stale')) ||
-            (Number.isFinite(sampledAt) &&
-                (now - sampledAt) / 1000 > Math.max(3 * (status?.tick_interval_s ?? 300), 15)))
-    )
+    const result: Record<string, boolean> = {}
+    if (!status?.enabled) return result
+    const points = statusPoints(status)
+    const multiple = points.length > 1
+    for (const point of points) {
+        result[point.id] =
+            feedStale ||
+            (multiple && point.stale === true) ||
+            (includePhase && Object.values(point.phase_heat_state ?? {}).includes('stale')) ||
+            sampleAgeStale(point.heat_sampled_at, now, status.tick_interval_s)
+    }
+    return result
+}
+
+/** Whether any point is stale (headline and single-point display). */
+export function useFuseStale(
+    status: LoadBalancerStatusResponse | null,
+    feedStale = false,
+    includePhase = true,
+): boolean {
+    return Object.values(usePointStale(status, feedStale, includePhase)).some(Boolean)
 }
 
 export function fuseStatusLabel(status: LoadBalancerStatusResponse, stale: boolean): string | null {
@@ -30,7 +83,10 @@ export function fuseStatusLabel(status: LoadBalancerStatusResponse, stale: boole
         )
     )
         return 'Increase Hold'
-    if (status.state === 'idle' && Object.values(status.phase_heat_state ?? {}).includes('heating'))
+    if (
+        status.state === 'idle' &&
+        statusPoints(status).some((point) => Object.values(point.phase_heat_state ?? {}).includes('heating'))
+    )
         return 'Monitoring Overload'
     return null
 }

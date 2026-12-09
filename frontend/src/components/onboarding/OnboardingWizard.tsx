@@ -55,6 +55,9 @@ function suggestionRoleNames(): string[] {
         'ev_soc',
         'ev_plug',
         'ev_power',
+        'grid_phase_l1',
+        'grid_phase_l2',
+        'grid_phase_l3',
     ]
 }
 

@@ -556,6 +556,28 @@ export type LoadBalancerBatteryStatus = {
     phases: number[]
 }
 
+/** fuse-protection-points: one protection point of the balancer status. */
+export type LoadBalancerPointStatus = {
+    id: string
+    name: string
+    position: 'grid' | 'house' | 'unspecified' | string
+    rating_a: number | null
+    phase_current_a: Record<string, number>
+    phase_headroom_a: Record<string, number>
+    phase_heat_percent?: Record<string, number>
+    phase_heat_state?: Record<string, 'heating' | 'cooling' | 'holding' | 'cold' | 'stale' | 'unavailable'>
+    fuse_safety_percent?: number | null
+    heat_sampled_at?: string | null
+    relief_a?: number
+    relief_active?: boolean
+    /** True when any phase has no fresh reading */
+    stale?: boolean
+    stale_phases?: number[]
+    /** Device keys the point carries (charger:<id>, shed:<id>, battery) */
+    carries?: string[]
+    worst?: boolean
+}
+
 export type LoadBalancerStatusResponse = {
     enabled: boolean
     state: 'disabled' | 'idle' | 'throttling' | 'shedding' | 'paused' | 'stale_fallback' | string
@@ -578,6 +600,89 @@ export type LoadBalancerStatusResponse = {
     shed: LoadBalancerShedStatus[]
     /** battery-load-balancing: null/absent when no battery entry is active */
     battery?: LoadBalancerBatteryStatus | null
+    /** fuse-protection-points: every point; the top-level phase fields mirror the first */
+    points?: LoadBalancerPointStatus[]
+    /** Id of the point closest to its limit */
+    worst_point?: string | null
+}
+
+/** One time bucket of the protection point history (null = no fresh reading). */
+export type ProtectionHistorySample = {
+    t: string
+    relief: boolean
+    /** Largest relief amount (A) requested in the bucket */
+    relief_max_a?: number | null
+    stale: boolean
+    current_l1_a: number | null
+    current_l2_a: number | null
+    current_l3_a: number | null
+    peak_l1_a: number | null
+    peak_l2_a: number | null
+    peak_l3_a: number | null
+    heat_l1_pct: number | null
+    heat_l2_pct: number | null
+    heat_l3_pct: number | null
+}
+
+export type ProtectionHistoryPoint = {
+    id: string
+    name: string
+    /** False for a removed point that still has samples */
+    configured: boolean
+    rating_a: number | null
+    safety_percent: number | null
+    bucket_minutes: number
+    samples: ProtectionHistorySample[]
+}
+
+/** One time bucket of a balancer device's action history (load-balancer-device-history). */
+export type DeviceHistorySample = {
+    t: string
+    /** Last state in the bucket: idle/throttling/paused/stale_fallback, on/off/shed, idle/throttling/paused */
+    state: string | null
+    /** Highest planned value (A for chargers, W for the battery) */
+    planned: number | null
+    /** Lowest applied value (setpoint A, cap W, shed load 1 = on / 0 = off); null when paused */
+    applied: number | null
+    /** Mean measured draw (A) or a shed load's restore power (W) */
+    measured: number | null
+    phase_mode: number | null
+    relief_1p: boolean
+    phase_1_line: number | null
+    failsafe: boolean
+    paused: boolean
+    reason: string | null
+}
+
+export type DeviceHistory = {
+    /** charger:<id>, shed:<id> or battery */
+    key: string
+    type: 'charger' | 'shed' | 'battery' | string
+    name: string
+    bucket_minutes: number
+    samples: DeviceHistorySample[]
+}
+
+export type ProtectionHistoryResponse = {
+    hours: number
+    points: ProtectionHistoryPoint[]
+    /** Absent from older backends */
+    devices?: DeviceHistory[]
+}
+
+/** One load_balancing.protection_points entry (fuse-protection-points). */
+export type ProtectionPoint = {
+    id: string
+    name: string
+    position: 'grid' | 'house' | 'unspecified'
+    rating_a?: number | null
+    phase_sensors: { l1: string; l2: string; l3: string }
+    phase_sign?: 'import_positive' | 'import_negative'
+    fuse_preset?: 'typ_c' | 'diazed_gg' | 'custom'
+    fuse_safety_percent?: number | null
+    fuse_custom_points?: { overload_percent: number | null; time_s: number | null }[]
+    /** Device keys this point does not carry; absent = everything (battery excluded on a house point) */
+    not_carried?: string[]
 }
 
 /** One entry in load_balancing.give_way_order (top gives way first). */
@@ -1775,6 +1880,10 @@ export const Api = {
         },
         health: () => getJSON<ExecutorHealthResponse>('/api/executor/health'),
         loadBalancerStatus: () => getJSON<LoadBalancerStatusResponse>('/api/executor/load-balancer/status'),
+        loadBalancerHistory: (hours: number, pointId?: string) =>
+            getJSON<ProtectionHistoryResponse>(
+                `/api/executor/load-balancer/history?hours=${hours}${pointId ? `&point_id=${encodeURIComponent(pointId)}` : ''}`,
+            ),
         testNotification: () =>
             getJSON<{ status: string; message: string }>('/api/executor/notifications/test', 'POST'),
     },

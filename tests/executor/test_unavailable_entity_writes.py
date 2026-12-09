@@ -1,11 +1,8 @@
 """ev-fail-safes-respect-plan-relevance: writes to unavailable entities are
 skipped, and EV charge start/stop notifications follow their settings."""
 
-import contextlib
 import json
-import tempfile
 from datetime import datetime, timedelta
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -449,9 +446,9 @@ async def test_start_notifies_by_default_stop_does_not():
 
 @pytest.mark.asyncio
 async def test_toggles_enable_and_disable_each_direction():
-    assert await _switch(NotificationConfig(service="notify.x", on_ev_charge_stop=True), "on", False) == [
-        "EV charging stopped"
-    ]
+    assert await _switch(
+        NotificationConfig(service="notify.x", on_ev_charge_stop=True), "on", False
+    ) == ["EV charging stopped"]
     assert (
         await _switch(NotificationConfig(service="notify.x", on_ev_charge_start=False), "off", True)
         == []

@@ -84,6 +84,7 @@ export function parseFieldInput(field: BaseField, raw: string): unknown {
         field.type === 'fuse_curve' ||
         field.type === 'balanced_loads' ||
         field.type === 'give_way_list' ||
+        field.type === 'protection_points' ||
         field.type === 'excess_pv_priority' ||
         field.type === 'transfer_fee_rules'
     ) {
@@ -127,6 +128,7 @@ export function buildFormState(config: Record<string, unknown> | null, fields: B
             field.type === 'fuse_curve' ||
             field.type === 'balanced_loads' ||
             field.type === 'give_way_list' ||
+            field.type === 'protection_points' ||
             field.type === 'excess_pv_priority' ||
             field.type === 'transfer_fee_rules'
         ) {
@@ -178,6 +180,7 @@ export function areEqual(a: unknown, b: unknown, type: string): boolean {
         type !== 'fuse_curve' &&
         type !== 'balanced_loads' &&
         type !== 'give_way_list' &&
+        type !== 'protection_points' &&
         type !== 'excess_pv_priority' &&
         type !== 'transfer_fee_rules'
     ) {
@@ -202,6 +205,7 @@ export function areEqual(a: unknown, b: unknown, type: string): boolean {
         type === 'fuse_curve' ||
         type === 'balanced_loads' ||
         type === 'give_way_list' ||
+        type === 'protection_points' ||
         type === 'excess_pv_priority' ||
         type === 'transfer_fee_rules'
     ) {

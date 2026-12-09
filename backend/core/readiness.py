@@ -3,17 +3,21 @@
 import asyncio
 import copy
 import math
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from backend.core.entity_matcher import value_at_path
 from backend.core.entity_roles import POWER_UNITS
+from backend.core.ha_client import get_ha_entity_state
 from backend.core.ha_registry import discover_entities
+from backend.core.ha_timestamps import reading_timestamp
 from backend.core.power_sensors import compute_unit_needed
 from backend.core.secrets import load_home_assistant_config, load_yaml
 from backend.health import HealthChecker
 from planner.preflight import check_battery_config
 
 PLAN_TIMEOUT_SECONDS = 60
+DEFAULT_SENSOR_STALE_AFTER_S = 30
 UNIT_CHOICE_HINT = "Choose W or kW for this sensor."
 
 
@@ -375,6 +379,9 @@ async def check_readiness(config: dict[str, Any]) -> dict[str, Any]:
                     f"{field}: " + ("entity exists." if eid in states else "entity missing."),
                     path,
                 )
+    await _check_protection_points(
+        config, states, overrides, unit_needed_by_path, unit_checked, add, add_unit_needed
+    )
     # Power sensors without a dedicated check above (for example load power sensors).
     for item in unchosen:
         if item["settings_path"] not in unit_checked:
@@ -420,3 +427,132 @@ async def check_readiness(config: dict[str, Any]) -> dict[str, Any]:
         "checks": checks,
         "unit_needed": unit_needed,
     }
+
+
+async def _check_protection_points(
+    config: dict[str, Any],
+    states: dict[str, dict[str, Any]],
+    overrides: dict[str, Any],
+    unit_needed_by_path: dict[str, dict[str, Any]],
+    unit_checked: set[str],
+    add: Any,
+    add_unit_needed: Any,
+) -> None:
+    """One check per phase sensor of every protection point, named by point.
+
+    The balancer needs L1 to L3 of each point: the entity must exist with a numeric state,
+    report a unit it can read (A, W or kW, or one chosen in the unit overrides) and have
+    reported within ``load_balancing.sensor_stale_after_s``.
+    """
+    from backend.core.power_sensors import ENTITY_ID_PATTERN
+    from executor.load_balancer import classify_phase_sensor_unit
+
+    balancing_raw = config.get("load_balancing")
+    balancing = cast("dict[str, Any]", balancing_raw) if isinstance(balancing_raw, dict) else {}
+    base = "load_balancing.protection_points"
+    if not balancing.get("enabled"):
+        add(
+            "load_balancing",
+            "load_balancing",
+            "skipped",
+            "Load balancing is off.",
+            "load_balancing",
+        )
+        return
+    points_raw = balancing.get("protection_points")
+    points = cast("list[Any]", points_raw) if isinstance(points_raw, list) else []
+    if not points:
+        add(
+            "load_balancing",
+            "load_balancing",
+            "fail",
+            "Load balancing is on but no fuse is configured.",
+            base,
+            "Add a fuse with L1, L2 and L3 sensors, or turn load balancing off.",
+        )
+        return
+    try:
+        stale_after_s = float(balancing.get("sensor_stale_after_s", DEFAULT_SENSOR_STALE_AFTER_S))
+    except (TypeError, ValueError):
+        stale_after_s = float(DEFAULT_SENSOR_STALE_AFTER_S)
+    now = datetime.now(UTC)
+    fetched: dict[str, dict[str, Any] | None] = {}
+
+    for index, raw_point in enumerate(points):
+        point = cast("dict[str, Any]", raw_point) if isinstance(raw_point, dict) else {}
+        name = str(point.get("name") or point.get("id") or f"Fuse {index + 1}")
+        sensors_raw = point.get("phase_sensors")
+        sensors = cast("dict[str, Any]", sensors_raw) if isinstance(sensors_raw, dict) else {}
+        for key in ("l1", "l2", "l3"):
+            label = f"{name} {key.upper()}"
+            check_id = f"lb_point_{point.get('id') or index}_{key}"
+            path = f"{base}.{index}.phase_sensors.{key}"
+            hint = f"Choose the {key.upper()} current (A) or power (W/kW) sensor of {name}."
+            entity_id = str(sensors.get(key) or "").strip()
+            if not entity_id:
+                add(check_id, "load_balancing", "fail", f"{label}: no sensor selected.", path, hint)
+                continue
+            live = states.get(entity_id)
+            if live is None or not ENTITY_ID_PATTERN.match(entity_id):
+                add(check_id, "load_balancing", "fail", f"{label}: entity missing.", path, hint)
+                continue
+            try:
+                value = float(live.get("state"))  # type: ignore[arg-type]
+                if not math.isfinite(value):
+                    raise ValueError("Non-finite sensor value")
+            except (TypeError, ValueError):
+                add(
+                    check_id,
+                    "load_balancing",
+                    "fail",
+                    f"{label}: live state is unavailable or non-numeric.",
+                    path,
+                    hint,
+                )
+                continue
+            if path in unit_needed_by_path:
+                add_unit_needed(check_id, "load_balancing", label, path)
+                continue
+            reported = str(live.get("unit_of_measurement") or "").strip()
+            manual = overrides.get(entity_id) if not reported else None
+            unit = reported or (str(manual) if manual in ("W", "kW") else "")
+            if manual in ("W", "kW"):
+                unit_checked.add(path)
+            if classify_phase_sensor_unit(unit, str(live.get("device_class") or "")) == (
+                "unrecognized"
+            ):
+                add(
+                    check_id,
+                    "load_balancing",
+                    "fail",
+                    f"{label}: unit {unit or '(none)'} is not A, W or kW.",
+                    path,
+                    "Phase sensors must report current (A) or power (W/kW).",
+                )
+                continue
+            if entity_id not in fetched:
+                try:
+                    fetched[entity_id] = await get_ha_entity_state(entity_id)
+                except Exception:
+                    fetched[entity_id] = None
+            reported_at = reading_timestamp(fetched[entity_id])
+            age_s = (now - reported_at).total_seconds() if reported_at is not None else None
+            if age_s is not None and age_s > stale_after_s:
+                add(
+                    check_id,
+                    "load_balancing",
+                    "warn",
+                    f"{label}: last update {int(age_s)} s ago (limit {stale_after_s:g} s).",
+                    path,
+                    "The balancer treats a sensor as stale after this time and falls back to "
+                    "safe limits. Pick a sensor that updates every few seconds.",
+                )
+                continue
+            add(
+                check_id,
+                "load_balancing",
+                "pass",
+                f"{label}: {value:g} {unit or '(no unit)'}"
+                f"{' (set manually)' if manual in ('W', 'kW') else ''}.",
+                path,
+            )

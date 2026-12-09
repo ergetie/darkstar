@@ -115,6 +115,7 @@ A background task prunes old rows once a day (first check about 10 minutes after
 | Key | Default | Minimum if set | Data |
 |-----|---------|----------------|------|
 | `executor.history_retention_days` | 30 | 7 | Executor history (`execution_log`) |
+| `executor.protection_history_retention_days` | 14 | 1 | Per-minute load balancer history: protection point current and heat (`protection_point_samples`) and what the balancer did to each controlled device (`load_balancer_device_samples`, one row per device per minute) |
 | `learning.retention_days` | 0 (forever) | 400 | Slot observations, plans and forecasts |
 | `learning.price_forecast_retention_days` | 0 (forever) | 400 | Price forecasts |
 | `learning.learning_runs_retention_days` | 0 (forever) | 365 | Learning run history |

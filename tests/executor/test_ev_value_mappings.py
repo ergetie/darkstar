@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from executor.actions import ActionDispatcher, HACallError
-from executor.config import ExecutorConfig, EVChargerDeviceConfig
+from executor.config import EVChargerDeviceConfig, ExecutorConfig
 
 
 def _dispatcher(current: str, *, shadow_mode: bool = False) -> tuple[ActionDispatcher, MagicMock]:

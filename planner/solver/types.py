@@ -110,6 +110,10 @@ class KeplerConfig:
     # Per-phase import limit on a phase-limited device's line(s): main_fuse_a x
     # nominal voltage / 1000. None = off.
     max_phase_import_kw: float | None = None
+    # Per-phase limit on the modelled house load (battery charge excluded) on the
+    # same lines: the `house` protection point's rating x nominal voltage / 1000.
+    # None = off (no house point, or load balancing disabled).
+    max_house_phase_kw: float | None = None
     max_inverter_ac_kw: float | None = None  # Inverter AC output limit
     inverter_topology: str = "dc_coupled"  # "dc_coupled" | "ac_coupled"
     target_soc_kwh: float | None = None  # Minimum SoC at end of horizon

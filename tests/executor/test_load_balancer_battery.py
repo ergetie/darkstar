@@ -4,8 +4,6 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tests.executor.fake_relief import InstantRelief
-
 from executor.config import LoadBalancingConfig
 from executor.load_balancer import (
     BatteryBalancerInput,
@@ -13,6 +11,8 @@ from executor.load_balancer import (
     LoadBalancer,
     ShedLoadInput,
 )
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
 V = 230.0
@@ -30,7 +30,7 @@ def _cfg(**overrides) -> LoadBalancingConfig:
         "sensor_stale_after_s": 30,
     }
     base.update(overrides)
-    return LoadBalancingConfig(**base)
+    return lb_config(**base)
 
 
 def _battery(

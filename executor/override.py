@@ -12,7 +12,10 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .load_balancer import PointReading
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +96,11 @@ class SystemState:
     grid_current_a: dict[int, float] | None = None
     grid_current_updated_at: dict[int, datetime] | None = None
     # Phases whose reading was negative after the phase_sign convention
-    # (exporting); counted as 0 A in grid_current_a.
+    # (exporting) on any point; counted as 0 A in the readings.
     grid_export_phases: list[int] | None = None
+    # Per protection point id: phase readings and times (grid_current_a /
+    # grid_current_updated_at mirror the first point). None when unconfigured.
+    point_readings: "dict[str, PointReading] | None" = None
     # Fresh measured grid voltage (V) per phase, from input_sensors.grid_voltage_l*.
     grid_voltage_v: dict[int, float] | None = None
     # Live power (W) of balanced shed loads with a readable power sensor

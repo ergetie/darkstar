@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from executor.config import FuseCustomPoint, LoadBalancingConfig
+from executor.config import FuseCustomPoint
 from executor.fuse_model import (
     DIAZED_GG_POINTS,
     TAU_FLOOR_S,
@@ -15,12 +15,13 @@ from executor.fuse_model import (
     fit_cooling_tau_s,
     trip_time_s,
 )
+from tests.executor.lb_config import lb_point
 
 T0 = datetime(2026, 1, 1)
 
 
 def model(**kwargs):
-    return FuseHeatModel(LoadBalancingConfig(main_fuse_a=20, **kwargs), 15)
+    return FuseHeatModel(lb_point(main_fuse_a=20, **kwargs), 15)
 
 
 def tick(m, seconds, amps=30, phase=1, stale=False):
@@ -215,7 +216,7 @@ def test_negative_elapsed_time_counts_as_zero():
 
 
 def test_configured_interval_sets_gap_guard_and_urgent():
-    m = FuseHeatModel(LoadBalancingConfig(main_fuse_a=20), 300)
+    m = FuseHeatModel(lb_point(main_fuse_a=20), 300)
     tick(m, 0)
     assert tick(m, 150).urgent
     assert m.heat(1) == 1.3
@@ -243,18 +244,18 @@ def test_lifecycle_signature_resets_curve_not_threshold():
     m = model()
     tick(m, 0, 60)
     assert model().heat(1) == 0
-    cfg = LoadBalancingConfig(main_fuse_a=20, fuse_safety_percent=90)
+    cfg = lb_point(main_fuse_a=20, fuse_safety_percent=90)
     m.configure(cfg, 10)
     assert m.heat(1) == 0.8
-    cfg = LoadBalancingConfig(main_fuse_a=16)
+    cfg = lb_point(main_fuse_a=16)
     m.configure(cfg, 10)
     assert m.heat(1) == 0
     tick(m, 0, 60)
-    m.configure(LoadBalancingConfig(main_fuse_a=16, fuse_preset="custom"), 10)
+    m.configure(lb_point(main_fuse_a=16, fuse_preset="custom"), 10)
     assert m.heat(1) == 0
     tick(m, 0, 60)
     m.configure(
-        LoadBalancingConfig(
+        lb_point(
             main_fuse_a=16,
             fuse_preset="custom",
             fuse_custom_points=[FuseCustomPoint(140, 100), FuseCustomPoint(300, 3)],
@@ -282,7 +283,7 @@ def test_heat_state_tracks_actual_changes_and_resets():
     assert m.heat_state(1) == "cold"
     tick(m, 250, 60)
     assert m.heat_state(1) == "heating"  # urgent floor counts as a model heat increase
-    m.configure(LoadBalancingConfig(main_fuse_a=16), 15)
+    m.configure(lb_point(main_fuse_a=16), 15)
     assert m.heat_state(1) == "unavailable"
 
 
@@ -312,6 +313,6 @@ def test_heat_state_stale_recovery_cools_over_the_gap():
 
 
 def test_heat_state_unconfigured_rating_is_unavailable():
-    m = FuseHeatModel(LoadBalancingConfig(main_fuse_a=None), 15)
+    m = FuseHeatModel(lb_point(main_fuse_a=None), 15)
     tick(m, 0)
     assert m.heat_state(1) == "unavailable"

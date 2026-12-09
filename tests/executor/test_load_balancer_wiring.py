@@ -22,12 +22,12 @@ from executor.config import (
     EVChargerDeviceConfig,
     ExecutorConfig,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
 )
 from executor.engine import ExecutorEngine
 from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def make_engine(
         max_current_a=16,
         phases=[1, 2, 3],
     )
-    load_balancing = LoadBalancingConfig(
+    load_balancing = lb_config(
         enabled=load_balancing_enabled,
         main_fuse_a=20,
         resume_delay_s=120,

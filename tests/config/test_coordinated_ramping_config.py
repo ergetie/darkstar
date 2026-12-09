@@ -38,7 +38,6 @@ class TestNewKeys:
         assert lb.max_step_interval_s == 30
         assert lb.write_deadband_percent == 2.0
         assert lb.pending_timeout_s == 60
-        assert lb.phase_sign == "import_positive"
 
     def test_values_are_read(self, tmp_path):
         lb = _load(
@@ -47,7 +46,6 @@ class TestNewKeys:
                 "max_step_interval_s": 20,
                 "write_deadband_percent": 5,
                 "pending_timeout_s": 90,
-                "phase_sign": "import_negative",
             },
         )
         assert (lb.max_step_interval_s, lb.write_deadband_percent, lb.pending_timeout_s) == (
@@ -55,7 +53,6 @@ class TestNewKeys:
             5.0,
             90,
         )
-        assert lb.phase_sign == "import_negative"
 
     def test_out_of_range_values_fall_back_to_defaults(self, tmp_path):
         lb = _load(
@@ -66,8 +63,14 @@ class TestNewKeys:
         assert lb.write_deadband_percent == 2.0
         assert lb.pending_timeout_s == 60
 
-    def test_invalid_phase_sign_falls_back(self, tmp_path):
-        assert _load(tmp_path, {"phase_sign": "sideways"}).phase_sign == "import_positive"
+    def test_point_phase_sign_default_and_fallback(self, tmp_path):
+        point = {"id": "main", "name": "Main", "position": "grid"}
+        lb = _load(tmp_path, {"protection_points": [point]})
+        assert lb.protection_points[0].phase_sign == "import_positive"
+        lb = _load(tmp_path, {"protection_points": [{**point, "phase_sign": "import_negative"}]})
+        assert lb.protection_points[0].phase_sign == "import_negative"
+        lb = _load(tmp_path, {"protection_points": [{**point, "phase_sign": "sideways"}]})
+        assert lb.protection_points[0].phase_sign == "import_positive"
 
 
 class TestLoadFields:
@@ -153,15 +156,14 @@ class TestValidation:
         issues = _validate_balanced_load_fields({"min_on_s": 99999}, 1, "p")
         assert len(issues) == 1 and "min_on_s" in issues[0]["message"]
 
-    def test_global_ranges_and_phase_sign(self):
+    def test_global_ranges(self):
         issues = _validate_graceful_degradation_ranges(
-            {"max_step_interval_s": 1, "write_deadband_percent": 50, "phase_sign": "no"}
+            {"max_step_interval_s": 1, "write_deadband_percent": 50}
         )
         messages = " ".join(i["message"] for i in issues)
         assert "max_step_interval_s" in messages
         assert "write_deadband_percent" in messages
-        assert "phase_sign" in messages
-        assert _validate_graceful_degradation_ranges({"phase_sign": "import_negative"}) == []
+        assert _validate_graceful_degradation_ranges({"max_step_interval_s": 30}) == []
 
 
 class TestReplanKeyMigration:
@@ -170,12 +172,12 @@ class TestReplanKeyMigration:
             "load_balancing": {
                 "enabled": True,
                 "replan_after_throttled_s": 600,
-                "fuse_safety_percent": 80,
+                "target_margin_percent": 80,
             }
         }
         out, changed = remove_deprecated_keys(cfg)
         assert changed is True
-        assert out["load_balancing"] == {"enabled": True, "fuse_safety_percent": 80}
+        assert out["load_balancing"] == {"enabled": True, "target_margin_percent": 80}
 
     def test_migrated_config_is_untouched(self):
         cfg = {"load_balancing": {"enabled": True}}
@@ -198,7 +200,6 @@ class TestReplanKeyMigration:
             "max_step_interval_s",
             "write_deadband_percent",
             "pending_timeout_s",
-            "phase_sign",
         ):
             assert key in template
 
@@ -216,7 +217,6 @@ class TestReplanKeyMigration:
         ("max_step_interval_s", 30),
         ("write_deadband_percent", 2),
         ("pending_timeout_s", 60),
-        ("phase_sign", "import_positive"),
     ],
 )
 def test_shipped_coordination_defaults_are_documented(key, default):
@@ -233,18 +233,21 @@ def test_fuse_rating_does_not_change_planner_import_budget(tmp_path):
     config = {
         "config_version": 2,
         "system": {"grid": {"main_fuse_a": 20, "max_power_kw": 8}},
-        "load_balancing": {"enabled": True},
+        "load_balancing": {
+            "enabled": True,
+            "protection_points": [{"id": "main", "name": "Main", "position": "grid"}],
+        },
         "battery": {"capacity_kwh": 0},
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
-    assert load_executor_config(str(path)).load_balancing.main_fuse_a == 20
+    assert load_executor_config(str(path)).load_balancing.protection_points[0].rating_a == 20
     assert config_to_kepler_config(config).max_import_power_kw == 8
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "configured", [{}, {"max_step_interval_s": 12, "phase_sign": "import_negative"}]
+    "configured", [{}, {"max_step_interval_s": 12}]
 )
 async def test_config_read_exposes_coordination_defaults_without_writes(
     tmp_path, monkeypatch, configured
@@ -260,7 +263,7 @@ async def test_config_read_exposes_coordination_defaults_without_writes(
 
     response = await config_api.get_config()
     defaults = LoadBalancingConfig()
-    for key in ("max_step_interval_s", "write_deadband_percent", "pending_timeout_s", "phase_sign"):
+    for key in ("max_step_interval_s", "write_deadband_percent", "pending_timeout_s"):
         assert response["load_balancing"][key] == configured.get(key, getattr(defaults, key))
     assert path.read_bytes() == before
     assert sorted(item.name for item in tmp_path.iterdir()) == ["config.yaml"]

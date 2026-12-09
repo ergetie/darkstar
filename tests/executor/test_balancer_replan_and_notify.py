@@ -18,7 +18,6 @@ from executor.config import (
     EVChargerDeviceConfig,
     ExecutorConfig,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
 )
@@ -28,6 +27,7 @@ from executor.load_balancer import (
     LoadBalancerStatus,
     ShedLoadOutput,
 )
+from tests.executor.lb_config import lb_config
 
 TZ = pytz.timezone("Europe/Stockholm")
 T0 = TZ.localize(datetime(2026, 6, 1, 12, 0, 0))
@@ -57,7 +57,7 @@ def engine():
         notifications=NotificationConfig(),
         controller=ControllerConfig(),
         ev_chargers=[charger],
-        load_balancing=LoadBalancingConfig(enabled=True, main_fuse_a=20),
+        load_balancing=lb_config(enabled=True, main_fuse_a=20),
     )
 
     with patch("executor.engine.load_executor_config", return_value=config):

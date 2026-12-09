@@ -25,6 +25,7 @@ EV_POWER = "ev_power"
 EV_PHASE_POWER = "ev_phase_power"
 WATER_POWER = "water_power"
 LOAD_DEVICE_POWER = "load_device_power"
+POINT_PHASE_POWER = "point_phase_power"
 
 ENTITY_ID_PATTERN = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 
@@ -57,6 +58,11 @@ def _grid_meter(dual: bool) -> Callable[[dict[str, Any]], bool]:
         return (meter == "dual") == dual
 
     return check
+
+
+def _load_balancing_enabled(config: dict[str, Any]) -> bool:
+    balancing = config.get("load_balancing")
+    return isinstance(balancing, dict) and bool(cast("dict[str, Any]", balancing).get("enabled"))
 
 
 @dataclass(frozen=True)
@@ -138,6 +144,18 @@ POWER_SENSOR_PATHS: dict[str, PowerSensorPath] = {
             "load power sensor",
             ("load_balancing.loads[*].power_sensor",),
         ),
+        # A unitless point sensor is neither amps nor power, so the balancer skips it
+        # (stale fail-safe) until the user picks W or kW here.
+        PowerSensorPath(
+            POINT_PHASE_POWER,
+            "protection point phase sensor",
+            (
+                "load_balancing.protection_points[*].phase_sensors.l1",
+                "load_balancing.protection_points[*].phase_sensors.l2",
+                "load_balancing.protection_points[*].phase_sensors.l3",
+            ),
+            _load_balancing_enabled,
+        ),
     )
 }
 
@@ -160,7 +178,7 @@ def _expand(config: Any, pattern: str, active_only: bool) -> Iterator[tuple[str,
         item = cast("dict[str, Any]", entry)
         if active_only and item.get("enabled", True) is False:
             continue
-        yield f"{head}.{index}.{rest}", item.get(rest)
+        yield f"{head}.{index}.{rest}", value_at_path(item, rest)
 
 
 def referenced_power_sensors(

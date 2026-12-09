@@ -17,8 +17,12 @@ from backend.config_migration import (
     write_config,
 )
 from backend.core.currency import price_unit
-from backend.core.ha_client import get_ha_entity_state
-from backend.core.power_sensors import ENTITY_ID_PATTERN, referenced_entity_ids
+from backend.core.ha_client import get_ha_entity_state, resolve_power_unit
+from backend.core.power_sensors import (
+    ENTITY_ID_PATTERN,
+    POINT_PHASE_POWER,
+    referenced_entity_ids,
+)
 from backend.core.prices import (
     NORDPOOL_CACHE_KEY,
     TRANSFER_FEE_MODE_FLAT,
@@ -38,14 +42,16 @@ from executor.config import (
     MAX_STEP_INTERVAL_RANGE,
     MIN_ON_OFF_RANGE,
     PENDING_TIMEOUT_RANGE,
-    PHASE_SIGN_VALUES,
+    PHASE_KEYS,
     RAMP_UP_WINDOW_RANGE,
     RESUME_CONFIRM_RANGE,
     TARGET_MARGIN_RANGE,
     WRITE_DEADBAND_RANGE,
     LoadBalancingConfig,
     effective_load_balancing_selection,
+    point_path,
     validate_fuse_settings,
+    validate_protection_points,
 )
 from executor.load_balancer import classify_phase_sensor_unit
 from executor.profiles import get_profile_from_config
@@ -74,7 +80,6 @@ async def get_config() -> dict[str, Any]:
             "max_step_interval_s",
             "write_deadband_percent",
             "pending_timeout_s",
-            "phase_sign",
         ):
             lb_config.setdefault(key, getattr(LoadBalancingConfig, key))
 
@@ -497,16 +502,23 @@ async def _fetch_phase_sensor_units(entity_ids: list[str]) -> dict[str, dict[str
 
 
 async def _phase_sensor_units_for_config(config: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """Resolve unit metadata for the configured grid_current_l* entities, if
+    """Resolve unit metadata for the phase sensors of every protection point, if
     load balancing is enabled (skipped otherwise since it's not needed)."""
-    if not config.get("load_balancing", {}).get("enabled", False):
+    lb: Any = config.get("load_balancing", {})
+    if not isinstance(lb, dict) or not cast("dict[str, Any]", lb).get("enabled", False):
         return {}
-    input_sensors = config.get("input_sensors", {})
-    entity_ids = [
-        input_sensors[k]
-        for k in ("grid_current_l1", "grid_current_l2", "grid_current_l3")
-        if input_sensors.get(k)
-    ]
+    entity_ids: list[str] = []
+    points: Any = cast("dict[str, Any]", lb).get("protection_points")
+    for point in cast("list[Any]", points) if isinstance(points, list) else []:
+        sensors: Any = (
+            cast("dict[str, Any]", point).get("phase_sensors") if isinstance(point, dict) else None
+        )
+        if not isinstance(sensors, dict):
+            continue
+        for key in PHASE_KEYS:
+            entity = cast("dict[str, Any]", sensors).get(key)
+            if isinstance(entity, str) and entity and entity not in entity_ids:
+                entity_ids.append(entity)
     return await _fetch_phase_sensor_units(entity_ids)
 
 
@@ -746,7 +758,6 @@ def _validate_graceful_degradation_ranges(lb_cfg: Any) -> list[dict[str, str]]:
         return []
     lb = cast("dict[str, Any]", lb_cfg)
     specs: list[tuple[str, tuple[float, float], bool, str]] = [
-        ("protected_fuse_a", (1, 125), True, " A"),
         ("target_margin_percent", TARGET_MARGIN_RANGE, False, "%"),
         ("resume_confirm_s", RESUME_CONFIRM_RANGE, True, " s"),
         ("ramp_up_window_s", RAMP_UP_WINDOW_RANGE, True, " s"),
@@ -783,25 +794,6 @@ def _validate_graceful_degradation_ranges(lb_cfg: Any) -> list[dict[str, str]]:
                     "guidance": f"Set load_balancing.{key} to a value between {low:g} and {high:g}.",
                 }
             )
-    issues.extend(
-        {
-            "severity": "error",
-            "message": error,
-            "guidance": "Check the fuse preset, safety percentage and custom curve points.",
-        }
-        for error in validate_fuse_settings(lb)
-    )
-    phase_sign = lb.get("phase_sign")
-    if phase_sign is not None and phase_sign not in PHASE_SIGN_VALUES:
-        issues.append(
-            {
-                "severity": "error",
-                "message": f"load_balancing.phase_sign must be one of "
-                f"{', '.join(PHASE_SIGN_VALUES)}: {phase_sign}",
-                "guidance": "Use import_positive when your grid sensors report import as a "
-                "positive value, import_negative when they report import as negative.",
-            }
-        )
     if "resume_margin_percent" in lb and "target_margin_percent" not in lb:
         issues.append(
             {
@@ -1823,55 +1815,72 @@ def _validate_config_for_save(
     lb_cfg = config.get("load_balancing", {})
     issues.extend(_validate_graceful_degradation_ranges(lb_cfg))
     issues.extend(_validate_plug_in_reminder(config))
+    if not lb_cfg.get("enabled", False):
+        # The curve settings of configured points are checked even while disabled.
+        issues.extend(
+            {
+                "severity": "error",
+                "message": error,
+                "guidance": "Check the fuse preset, safety percentage and custom curve points.",
+            }
+            for index, point in enumerate(cast("list[Any]", lb_cfg.get("protection_points") or []))
+            if isinstance(point, dict)
+            for error in validate_fuse_settings(
+                cast("dict[str, Any]", point), point_path(point, index)
+            )
+        )
     if lb_cfg.get("enabled", False):
         grid_cfg = system_cfg.get("grid", {})
-        main_fuse_a = lb_cfg.get("protected_fuse_a")
-        fuse_path = "load_balancing.protected_fuse_a"
-        if main_fuse_a is None:
-            main_fuse_a = grid_cfg.get("main_fuse_a")
-            fuse_path = "system.grid.main_fuse_a"
-        if main_fuse_a is None or not isinstance(main_fuse_a, int | float) or main_fuse_a <= 0:
-            issues.append(
-                {
-                    "severity": "error",
-                    "message": f"load_balancing.enabled but {fuse_path} is missing or invalid: {main_fuse_a}",
-                    "guidance": "Set load_balancing.protected_fuse_a to the protected fuse rating, or configure system.grid.main_fuse_a for the default.",
-                }
+        issues.extend(
+            {
+                "severity": "error",
+                "message": error,
+                "guidance": "Fix the protection point in Settings > Load Balancing "
+                "(rating, three phase sensors, curve and carries list).",
+            }
+            for error in validate_protection_points(
+                lb_cfg.get("protection_points"), grid_cfg.get("main_fuse_a")
             )
-        elif main_fuse_a > 125:
-            issues.append(
-                {
-                    "severity": "error",
-                    "message": f"{fuse_path} is implausibly large: {main_fuse_a}",
-                    "guidance": f"{fuse_path} must be 125 A or less.",
-                }
+        )
+        for point_index, point in enumerate(
+            cast("list[Any]", lb_cfg.get("protection_points") or [])
+        ):
+            sensors: Any = (
+                cast("dict[str, Any]", point).get("phase_sensors")
+                if isinstance(point, dict)
+                else None
             )
-
-        lb_input_sensors = config.get("input_sensors", {})
-        for phase_key in ("grid_current_l1", "grid_current_l2", "grid_current_l3"):
-            entity_id = lb_input_sensors.get(phase_key)
-            if not entity_id:
-                issues.append(
-                    {
-                        "severity": "error",
-                        "message": f"load_balancing.enabled but input_sensors.{phase_key} is not configured",
-                        "guidance": f"Set input_sensors.{phase_key} to the HA entity reporting that phase's grid current or power.",
-                    }
-                )
+            if not isinstance(sensors, dict):
                 continue
-
-            entity_attrs = (phase_sensor_units or {}).get(entity_id)
-            if entity_attrs is not None:
-                kind = classify_phase_sensor_unit(
-                    entity_attrs.get("unit_of_measurement"), entity_attrs.get("device_class")
-                )
+            for phase_key in PHASE_KEYS:
+                entity_id: Any = cast("dict[str, Any]", sensors).get(phase_key)
+                entity_attrs = (phase_sensor_units or {}).get(entity_id) if entity_id else None
+                if entity_attrs is None:
+                    continue
+                unit = entity_attrs.get("unit_of_measurement")
+                if not (unit or "").strip():
+                    # A unit the user chose for a sensor Home Assistant gives none counts.
+                    raw_overrides: Any = config.get("sensor_unit_overrides")
+                    chosen = resolve_power_unit(
+                        entity_id,
+                        unit,
+                        cast("dict[str, str]", raw_overrides)
+                        if isinstance(raw_overrides, dict)
+                        else {},
+                        path_key=POINT_PHASE_POWER,
+                        warn_unitless=False,
+                    )
+                    if chosen.source == "override":
+                        unit = chosen.unit
+                kind = classify_phase_sensor_unit(unit, entity_attrs.get("device_class"))
                 if kind == "unrecognized":
                     issues.append(
                         {
                             "severity": "error",
                             "message": (
-                                f"input_sensors.{phase_key} ('{entity_id}') has an unrecognized "
-                                f"unit: '{entity_attrs.get('unit_of_measurement', '')}'"
+                                f"{point_path(point, point_index)}.phase_sensors.{phase_key} "
+                                f"('{entity_id}') has an unrecognized unit: "
+                                f"'{entity_attrs.get('unit_of_measurement', '')}'"
                             ),
                             "guidance": (
                                 "This sensor must report current (A) or power (W/kW) to be "

@@ -18,7 +18,6 @@ from executor.config import (
     ExecutorConfig,
     GiveWayOrderEntry,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
 )
@@ -28,6 +27,7 @@ from executor.load_balancer import BatteryBalancerOutput, LoadBalancerStatus
 from executor.override import SystemState
 from executor.profiles import load_profile
 from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 TZ = pytz.timezone("Europe/Stockholm")
 T0 = TZ.localize(datetime(2026, 6, 1, 12, 0, 0))
@@ -47,7 +47,7 @@ def engine():
         water_heater=WaterHeaterConfig(),
         notifications=NotificationConfig(),
         controller=ControllerConfig(nominal_voltage_v=48.0),
-        load_balancing=LoadBalancingConfig(
+        load_balancing=lb_config(
             enabled=True,
             main_fuse_a=20,
             nominal_voltage_v=230.0,

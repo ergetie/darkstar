@@ -14,6 +14,8 @@ import { Badge } from '../../../components/ui/Badge'
 import configHelp from '../../../config-help.json'
 import { SolarArraysEditor } from './SolarArraysEditor'
 import { EntityArrayEditor } from './EntityArrayEditor'
+import { ProtectionPointsEditor } from './ProtectionPointsEditor'
+import { carryDevices } from '../protectionPoints'
 import { GiveWayListEditor, type GiveWayEntry, type ShedLoad } from './GiveWayListEditor'
 import { ExcessPvPriorityEditor, type ExcessPvPriorityEntry } from './ExcessPvPriorityEditor'
 import { TransferFeeRulesEditor } from './TransferFeeRulesEditor'
@@ -262,6 +264,27 @@ export const SettingsField: React.FC<SettingsFieldProps> = ({
                         haLoading={haLoading}
                     />
                 )
+            case 'protection_points': {
+                const mainFuse = Number(
+                    (config?.system as { grid?: { main_fuse_a?: unknown } } | undefined)?.grid?.main_fuse_a,
+                )
+                return (
+                    <ProtectionPointsEditor
+                        value={value}
+                        onChange={(next) => onChange(field.key, next)}
+                        devices={carryDevices(
+                            String(fullForm['load_balancing.give_way_order'] ?? '[]'),
+                            String(fullForm['load_balancing.loads'] ?? '[]'),
+                            config,
+                        )}
+                        mainFuseA={Number.isFinite(mainFuse) && mainFuse > 0 ? mainFuse : null}
+                        disabled={isDisabled}
+                        haEntities={haEntities}
+                        haLoading={haLoading}
+                        error={error}
+                    />
+                )
+            }
             case 'excess_pv_priority':
                 return (
                     <ExcessPvPriorityEditor

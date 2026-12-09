@@ -67,6 +67,25 @@ def test_confidence_top_five_and_margin():
     assert all(c["confidence"] == "medium" for c in candidates)
 
 
+def test_grid_phase_roles_suggest_the_matching_phase_sensor():
+    sensors = [
+        entity(
+            f"sensor.inverter_grid_l{n}_current",
+            friendly_name=f"Inverter grid L{n} current",
+            device_class="current",
+            unit_of_measurement="A",
+        )
+        for n in (1, 2, 3)
+    ]
+    for phase in (1, 2, 3):
+        ranked = rank_candidates(sensors, ROLE_RULES[f"grid_phase_l{phase}"])
+        assert ranked[0]["entity_id"] == f"sensor.inverter_grid_l{phase}_current"
+        assert ranked[0]["score"] > ranked[1]["score"] if len(ranked) > 1 else True
+        assert ROLE_PATHS[f"grid_phase_l{phase}"] == (
+            f"load_balancing.protection_points.0.phase_sensors.l{phase}"
+        )
+
+
 def test_cumulative_counter_roles_are_gone():
     assert not [role for role in ROLE_RULES if role.startswith("total_")]
     assert not [role for role in ROLE_PATHS if role.startswith("total_")]

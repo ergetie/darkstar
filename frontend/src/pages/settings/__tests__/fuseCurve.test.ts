@@ -17,23 +17,35 @@ describe('fuse curve settings', () => {
             expect(fuseCurveError(value)).toBeTruthy()
         }
     })
-    it('prefills missing custom points without making the form dirty', () => {
-        const config = { load_balancing: { fuse_preset: 'custom' } }
-        const fields = loadBalancingFieldList.filter((field) => field.key.startsWith('load_balancing.fuse_'))
-        const form = buildFormState(config, fields)
-        expect(JSON.parse(form['load_balancing.fuse_custom_points'])).toEqual(defaultFusePoints)
-        expect(fuseCurveError(form['load_balancing.fuse_custom_points'])).toBeUndefined()
-        expect(buildPatch(config, form, fields)).toEqual({})
-    })
-    it('patches both custom points together and preserves an unset safety', () => {
-        const config = { load_balancing: { fuse_preset: 'typ_c', fuse_safety_percent: null } }
+    it('keeps the points of a protection point list unchanged when nothing is edited', () => {
+        const points = [
+            {
+                id: 'main',
+                name: 'Main',
+                position: 'grid',
+                fuse_preset: 'custom',
+                fuse_custom_points: defaultFusePoints,
+            },
+        ]
+        const config = { load_balancing: { protection_points: points } }
         const form = buildFormState(config, loadBalancingFieldList)
-        form['load_balancing.fuse_preset'] = 'custom'
+        expect(JSON.parse(form['load_balancing.protection_points'])).toEqual(points)
+        expect(buildPatch(config, form, loadBalancingFieldList)).toEqual({})
+    })
+    it('patches the whole protection point list when a curve point is edited', () => {
+        const point = { id: 'main', name: 'Main', position: 'grid', fuse_preset: 'typ_c' }
+        const config = { load_balancing: { protection_points: [point] } }
+        const form = buildFormState(config, loadBalancingFieldList)
         const editedPoints = [{ ...defaultFusePoints[0], time_s: 600 }, defaultFusePoints[1]]
-        form['load_balancing.fuse_custom_points'] = JSON.stringify(editedPoints)
+        const edited = { ...point, fuse_preset: 'custom', fuse_custom_points: editedPoints }
+        form['load_balancing.protection_points'] = JSON.stringify([edited])
         const patch = buildPatch(config, form, loadBalancingFieldList) as { load_balancing: Record<string, unknown> }
-        expect(patch.load_balancing.fuse_custom_points).toEqual(editedPoints)
-        expect(patch.load_balancing.fuse_preset).toBe('custom')
-        expect(patch.load_balancing).not.toHaveProperty('fuse_safety_percent')
+        expect(patch.load_balancing.protection_points).toEqual([edited])
+    })
+    it('treats a missing list like an empty one', () => {
+        const config = { load_balancing: {} }
+        const form = buildFormState(config, loadBalancingFieldList)
+        expect(form['load_balancing.protection_points']).toBe('[]')
+        expect(buildPatch(config, form, loadBalancingFieldList)).toEqual({})
     })
 })

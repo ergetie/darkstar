@@ -497,24 +497,33 @@ class TestLoadBalancingValidation:
         issues = _validate_config_for_save(config)
         assert not any("load_balancing" in i["message"] for i in issues)
 
+    @staticmethod
+    def _grid_point(**over):
+        point = {
+            "id": "main",
+            "name": "Main",
+            "position": "grid",
+            "phase_sensors": {"l1": "sensor.l1", "l2": "sensor.l2", "l3": "sensor.l3"},
+        }
+        point.update(over)
+        return point
+
     def test_missing_main_fuse_a_is_error(self):
         config = self._base_config(
             {
                 "enabled": True,
+                "protection_points": [self._grid_point()],
                 "loads": [{"device_type": "custom_entity", "device_id": "pump", "phases": [1]}],
             }
         )
-        config["input_sensors"] = {
-            "grid_current_l1": "sensor.l1",
-            "grid_current_l2": "sensor.l2",
-            "grid_current_l3": "sensor.l3",
-        }
         issues = _validate_config_for_save(config)
         errors = [i for i in issues if i["severity"] == "error"]
         assert any("system.grid.main_fuse_a" in e["message"] for e in errors)
 
     def test_main_fuse_a_too_large_is_error(self):
-        config = self._base_config({"enabled": True, "loads": []})
+        config = self._base_config(
+            {"enabled": True, "protection_points": [self._grid_point()], "loads": []}
+        )
         config["system"]["grid"] = {"main_fuse_a": 200}
         issues = _validate_config_for_save(config)
         errors = [i for i in issues if i["severity"] == "error"]
@@ -524,17 +533,22 @@ class TestLoadBalancingValidation:
         config = self._base_config(
             {
                 "enabled": True,
+                "protection_points": [
+                    self._grid_point(phase_sensors={"l1": "sensor.l1", "l3": "sensor.l3"})
+                ],
                 "loads": [{"device_type": "custom_entity", "device_id": "pump", "phases": [1]}],
             }
         )
         config["system"]["grid"] = {"main_fuse_a": 20}
-        config["input_sensors"] = {
-            "grid_current_l1": "sensor.l1",
-            "grid_current_l3": "sensor.l3",
-        }
         issues = _validate_config_for_save(config)
         errors = [i for i in issues if i["severity"] == "error"]
-        assert any("input_sensors.grid_current_l2" in e["message"] for e in errors)
+        assert any("phase_sensors.l2" in e["message"] for e in errors)
+
+    def test_no_protection_points_is_error(self):
+        config = self._base_config({"enabled": True, "loads": []})
+        config["system"]["grid"] = {"main_fuse_a": 20}
+        errors = [i for i in _validate_config_for_save(config) if i["severity"] == "error"]
+        assert any("protection point" in e["message"] for e in errors)
 
     def test_empty_loads_is_error(self):
         config = self._base_config({"enabled": True, "loads": []})
@@ -649,11 +663,7 @@ class TestLoadBalancingValidation:
             }
         )
         config["system"]["grid"] = {"main_fuse_a": 20}
-        config["input_sensors"] = {
-            "grid_current_l1": "sensor.l1",
-            "grid_current_l2": "sensor.l2",
-            "grid_current_l3": "sensor.l3",
-        }
+        config["load_balancing"]["protection_points"] = [self._grid_point()]
         config["water_heaters"] = [{"id": "main_tank"}]
         issues = _validate_config_for_save(config)
         errors = [i for i in issues if i["severity"] == "error"]
@@ -679,12 +689,17 @@ class TestLoadBalancingPowerSensorValidation:
                 "has_ev_charger": False,
                 "grid": {"main_fuse_a": 20},
             },
-            "input_sensors": {
-                "grid_current_l1": "sensor.l1",
-                "grid_current_l2": "sensor.l2",
-                "grid_current_l3": "sensor.l3",
+            "load_balancing": {
+                "protection_points": [
+                    {
+                        "id": "main",
+                        "name": "Main",
+                        "position": "grid",
+                        "phase_sensors": {"l1": "sensor.l1", "l2": "sensor.l2", "l3": "sensor.l3"},
+                    }
+                ],
+                **load_balancing,
             },
-            "load_balancing": load_balancing,
         }
         config.update(extra)
         return config
@@ -695,7 +710,7 @@ class TestLoadBalancingPowerSensorValidation:
         phase_units = {"sensor.l1": {"unit_of_measurement": "lux", "device_class": ""}}
         issues = _validate_config_for_save(config, phase_units)
         errors = [i for i in issues if i["severity"] == "error"]
-        assert any("grid_current_l1" in e["message"] and "lux" in e["message"] for e in errors)
+        assert any("phase_sensors.l1" in e["message"] and "lux" in e["message"] for e in errors)
 
     def test_recognized_power_unit_is_not_an_error(self):
         config = self._base_config({"enabled": True, "loads": []})
@@ -708,6 +723,22 @@ class TestLoadBalancingPowerSensorValidation:
         issues = _validate_config_for_save(config, phase_units)
         errors = [i for i in issues if i["severity"] == "error"]
         assert not any("unrecognized unit" in e["message"] for e in errors)
+
+    def test_unitless_sensor_is_error_until_a_unit_is_chosen(self):
+        config = self._base_config({"enabled": True, "loads": []})
+        config["ev_chargers"] = [{"id": "goe", "type": "current"}]
+        phase_units = {"sensor.l1": {"unit_of_measurement": "", "device_class": ""}}
+
+        def unrecognized(cfg):
+            return any(
+                "unrecognized unit" in i["message"]
+                for i in _validate_config_for_save(cfg, phase_units)
+                if i["severity"] == "error"
+            )
+
+        assert unrecognized(config)
+        config["sensor_unit_overrides"] = {"sensor.l1": "W"}
+        assert not unrecognized(config)
 
     def test_no_phase_sensor_units_available_skips_unit_check(self):
         # Simulates HA being unreachable at validation time (best-effort check).

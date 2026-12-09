@@ -46,6 +46,9 @@ def test_defaults_without_config() -> None:
         ("executor", "history_retention_days", "execution_log_days", "abc", 30),
         ("learning", "planner_debug_retention_days", "planner_debug_days", 0, 14),
         ("learning", "planner_debug_retention_days", "planner_debug_days", 1, 1),
+        ("executor", "protection_history_retention_days", "protection_history_days", 7, 7),
+        ("executor", "protection_history_retention_days", "protection_history_days", 0, 14),
+        ("executor", "protection_history_retention_days", "protection_history_days", "abc", 14),
         ("learning", "s_index_history_retention_days", "s_index_history_days", 30, 90),
         ("learning", "s_index_history_retention_days", "s_index_history_days", 0, 365),
         ("learning", "retention_days", "learning_days", 0, 0),
@@ -80,6 +83,7 @@ def test_config_default_yaml_has_every_key_with_documented_default() -> None:
     expected = {
         ("executor", "history_retention_days"): 30,
         ("learning", "planner_debug_retention_days"): 14,
+        ("executor", "protection_history_retention_days"): 14,
         ("learning", "s_index_history_retention_days"): 365,
         ("learning", "retention_days"): 0,
         ("learning", "price_forecast_retention_days"): 0,
@@ -95,6 +99,8 @@ def test_config_default_yaml_has_every_key_with_documented_default() -> None:
 _SCHEMA = {
     "execution_log": "executed_at",
     "planner_debug": "created_at",
+    "protection_point_samples": "sampled_at",
+    "load_balancer_device_samples": "sampled_at",
     "s_index_history": "created_at",
     "slot_observations": "slot_start",
     "slot_plans": "slot_start",
@@ -116,7 +122,12 @@ _LOCAL_TABLES = (
 def _fmt(table: str, moment: datetime) -> str:
     if table in _LOCAL_TABLES:
         return moment.astimezone(STOCKHOLM).isoformat()
-    if table in ("planner_debug", "s_index_history"):
+    if table in (
+        "planner_debug",
+        "s_index_history",
+        "protection_point_samples",
+        "load_balancer_device_samples",
+    ):
         return moment.astimezone(UTC).isoformat()
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -152,6 +163,7 @@ def _count(db: Path, table: str) -> int:
 _ALL_ON = RetentionConfig(
     execution_log_days=30,
     planner_debug_days=14,
+    protection_history_days=14,
     s_index_history_days=365,
     learning_days=500,
     price_forecast_days=500,
@@ -160,6 +172,8 @@ _ALL_ON = RetentionConfig(
 _WINDOWS = {
     "execution_log": 30,
     "planner_debug": 14,
+    "protection_point_samples": 14,
+    "load_balancer_device_samples": 14,
     "s_index_history": 365,
     "slot_observations": 500,
     "slot_plans": 500,
@@ -190,7 +204,13 @@ def test_prune_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps: list[float] = []
     monkeypatch.setattr(db_safety.time, "sleep", sleeps.append)
     deleted = db_safety.prune(db, RetentionConfig(), now=NOW, batch=5000, pause=0.2)
-    assert deleted == {"execution_log": 12_000, "planner_debug": 0, "s_index_history": 0}
+    assert deleted == {
+        "execution_log": 12_000,
+        "planner_debug": 0,
+        "protection_point_samples": 0,
+        "load_balancer_device_samples": 0,
+        "s_index_history": 0,
+    }
     assert _count(db, "execution_log") == 1
     assert sleeps == [0.2, 0.2]  # 5000, 5000, 2000: three batches, a pause after each full one
 

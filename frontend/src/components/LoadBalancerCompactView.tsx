@@ -1,75 +1,121 @@
-import { useFuseStale, fuseStatusLabel } from './useFuseStatus'
-import FuseHeatStatus from './FuseHeatStatus'
+import { statusPoints, usePointStale } from './useFuseStatus'
+import { FuseRadar, FuseRadarCallout } from './FuseRadar'
+import { RichChipView } from './GiveWayStrip'
 import { Link } from 'react-router-dom'
-import { Gauge } from 'lucide-react'
-import type { LoadBalancerStatusResponse } from '../lib/api'
-import { batteryCapText, reliefText, STATE_LABELS, EV_STATE_LABELS } from './LoadBalancerStatusCard'
+import { BADGE_CLASS, DEFAULT_SAFETY_PERCENT, DEFAULT_TARGET_PERCENT, fuseBadge, readingsOf } from '../lib/fuseRadar'
+import { compactChips } from '../lib/loadBalancerPanel'
+import type { LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
+
+function PointRadar({
+    point,
+    stale,
+    targetPercent,
+    enabled,
+    compact,
+}: {
+    point: LoadBalancerPointStatus
+    stale: boolean
+    targetPercent: number
+    enabled: boolean
+    compact: boolean
+}) {
+    const rating = point.rating_a ?? 0
+    const hasHeat = enabled && point.phase_heat_percent != null
+    const readings = readingsOf(point).map((r) => (hasHeat ? r : { ...r, heat: null }))
+    const safety = point.fuse_safety_percent ?? DEFAULT_SAFETY_PERCENT
+    const name = point.name || point.id
+    return (
+        <div
+            data-testid={`lb-compact-point-${point.id}`}
+            className="flex min-h-0 min-w-0 flex-col items-center justify-center"
+        >
+            <div className="text-xs font-bold uppercase tracking-wide text-text">
+                {name}
+                {rating > 0 && <span className="font-medium text-muted"> · {rating} A</span>}
+            </div>
+            <FuseRadar
+                name={name}
+                ratingA={rating}
+                readings={readings}
+                targetPercent={targetPercent}
+                safetyPercent={safety}
+                stale={stale}
+                className={`my-1 block min-h-0 w-full shrink ${compact ? 'max-w-[150px]' : 'max-w-[220px]'}`}
+            />
+            <FuseRadarCallout
+                ratingA={rating}
+                readings={readings}
+                targetPercent={targetPercent}
+                safetyPercent={safety}
+                stale={stale}
+            />
+        </div>
+    )
+}
 
 export default function LoadBalancerCompactView({ status }: { status: LoadBalancerStatusResponse | null }) {
-    const stale = useFuseStale(status)
+    const staleById = usePointStale(status)
+    const stale = Object.values(staleById).some(Boolean)
     if (!status) {
         return <div className="p-4 text-xs text-muted animate-pulse">Loading load balancer status…</div>
     }
 
-    const activeEv = status.ev.filter((ev) => ev.state !== 'idle' || ev.relief_1p)
-    const shedLoads = status.shed.filter((s) => s.actively_shedding)
-    const battery = status.battery && status.battery.state !== 'idle' ? status.battery : null
+    const points = statusPoints(status)
+    const compact = points.length > 2
+    const badge = fuseBadge(status, points, stale)
+    const chips = compactChips(status)
+    const reason = status.reason.replace(/(?:^|;\s*)Fuse heat:.*$/, '').trim()
+    const heatSummary = points
+        .map(
+            (p) =>
+                `${p.name || p.id}: ${[1, 2, 3].map((n) => `L${n} ${Math.round(p.phase_heat_percent?.[n] ?? 0)}%`).join(', ')}`,
+        )
+        .join('; ')
 
     return (
-        <div className="w-full h-full flex flex-col gap-2.5 p-3 text-[11px] overflow-y-auto custom-scrollbar">
-            <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                    <Gauge size={13} className="text-muted" />
-                    <span className="font-semibold text-text">
-                        {fuseStatusLabel(status, stale) ?? STATE_LABELS[status.state] ?? status.state}
+        <section aria-label="Fuse protection" className="flex h-full w-full flex-col overflow-hidden text-[11px]">
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line/20 px-3">
+                <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-text">Fuse protection</span>
+                    <span
+                        data-testid="fuse-badge"
+                        title={reason || undefined}
+                        className={`rounded-md px-2 py-0.5 text-xs font-bold uppercase tracking-wide ${BADGE_CLASS[badge.tone]}`}
+                    >
+                        {badge.label}
                     </span>
                 </div>
-                <Link to="/executor" className="text-[10px] font-semibold text-accent hover:underline">
+                <Link to="/executor" className="shrink-0 text-xs font-semibold text-accent hover:underline">
                     Details →
                 </Link>
             </div>
-            <FuseHeatStatus status={status} showReason />
 
-            {activeEv.length > 0 && (
-                <div className="space-y-1">
-                    {activeEv.map((ev) => (
-                        <div key={ev.charger_id} className="rounded bg-surface2/50 border border-line/20 px-2 py-1">
-                            <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-text font-medium">{ev.charger_name}</span>
-                                <span className="shrink-0 text-muted text-[10px]">
-                                    {EV_STATE_LABELS[ev.state] || ev.state}
-                                </span>
-                            </div>
-                            {ev.relief_1p && (
-                                <div className="text-warn text-[10px] font-semibold" data-testid="lb-compact-relief">
-                                    {reliefText(ev)}
-                                </div>
-                            )}
-                        </div>
-                    ))}
-                </div>
-            )}
+            <div
+                className={`grid min-h-0 flex-1 gap-x-2 px-2 pt-2 ${compact ? 'grid-cols-2 grid-rows-2' : points.length === 2 ? 'grid-cols-2' : 'grid-cols-1'}`}
+            >
+                {points.map((point) => (
+                    <PointRadar
+                        key={point.id}
+                        point={point}
+                        stale={Boolean(staleById[point.id])}
+                        targetPercent={status.target_margin_percent ?? DEFAULT_TARGET_PERCENT}
+                        enabled={status.enabled}
+                        compact={compact}
+                    />
+                ))}
+            </div>
 
-            {battery && (
-                <div
-                    className="rounded bg-surface2/50 border border-line/20 px-2 py-1"
-                    data-testid="lb-compact-battery"
-                >
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-text font-medium">House battery</span>
-                        <span className="shrink-0 text-muted text-[10px]">
-                            {EV_STATE_LABELS[battery.state] || battery.state}
-                        </span>
-                    </div>
-                    <div className="text-muted text-[10px] font-mono">{batteryCapText(battery)}</div>
-                </div>
-            )}
+            <p className="sr-only">
+                {reason ? `${reason}. ` : ''}Estimated fuse heat — {heatSummary}
+            </p>
 
-            {shedLoads.length > 0 && (
-                <div className="rounded bg-bad/10 border border-bad/30 text-bad px-2 py-1">
-                    Shed: {shedLoads.map((s) => s.load_id).join(', ')}
-                </div>
-            )}
-        </div>
+            <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-t border-line/20 px-3 py-1.5">
+                {chips.length === 0 ? (
+                    <span className="text-xs text-muted">No controlled loads</span>
+                ) : (
+                    chips.map((chip) => <RichChipView key={chip.key} chip={chip} compact />)
+                )}
+            </div>
+        </section>
     )
 }

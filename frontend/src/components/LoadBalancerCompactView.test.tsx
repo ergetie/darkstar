@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import LoadBalancerCompactView from './LoadBalancerCompactView'
@@ -27,8 +27,20 @@ function renderView(status: LoadBalancerStatusResponse | null) {
     )
 }
 
+const ev = (
+    over: Partial<LoadBalancerStatusResponse['ev'][number]> = {},
+): LoadBalancerStatusResponse['ev'][number] => ({
+    charger_id: 'tesla',
+    charger_name: 'Tesla',
+    setpoint_a: 10,
+    planned_target_a: null,
+    state: 'idle',
+    reason: '',
+    ...over,
+})
+
 describe('LoadBalancerCompactView', () => {
-    it('groups heat with current, hides the raw summary and overrides idle when stale', () => {
+    it('shows a radar callout, hides the raw heat line and reports stale readings', () => {
         renderView(
             baseStatus({
                 phase_heat_percent: { 1: 0, 2: 10, 3: 0 },
@@ -37,15 +49,10 @@ describe('LoadBalancerCompactView', () => {
                 reason: 'Fuse heat: L1 0%, L2 10%, L3 0%; safety 80%',
             }),
         )
-        expect(screen.getByText('Readings Stale')).toBeInTheDocument()
-        expect(screen.queryByText('Within Limits')).not.toBeInTheDocument()
+        expect(screen.getByTestId('fuse-badge')).toHaveTextContent('STALE')
+        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('STALE')
         expect(screen.queryByText(/^Fuse heat:/)).not.toBeInTheDocument()
-        expect(screen.getAllByText('L1')).toHaveLength(1)
-        expect(screen.getByRole('meter', { name: 'L2 estimated fuse heat' })).toHaveAttribute(
-            'aria-valuetext',
-            expect.stringContaining('Cooling down'),
-        )
-        expect(screen.getByText('About fuse protection').closest('details')).not.toHaveAttribute('open')
+        expect(screen.getByRole('img', { name: /L2 5\.0 A, heat 10%/ })).toBeInTheDocument()
     })
 
     it('shows a loading placeholder while status is null', () => {
@@ -53,167 +60,162 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByText(/Loading load balancer status/)).toBeInTheDocument()
     })
 
-    it('renders the state label, reason, and a link to the Executor page', () => {
-        renderView(baseStatus({ state: 'throttling', reason: 'Reduced 16A -> 10A (headroom -6.0A)' }))
-
-        expect(screen.getByText('Throttling')).toBeInTheDocument()
-        expect(screen.getByText('Reduced 16A -> 10A (headroom -6.0A)')).toBeInTheDocument()
+    it('shows NOMINAL with the free amps of the worst phase and links to the Executor page', () => {
+        renderView(baseStatus({ phase_current_a: { '1': 4, '2': 6.5, '3': 3 } }))
+        expect(screen.getByTestId('fuse-badge')).toHaveTextContent('NOMINAL')
+        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · 13.5 A FREE')
         expect(screen.getByRole('link', { name: 'Details →' })).toHaveAttribute('href', '/executor')
     })
 
-    it('renders live phase bars for L1/L2/L3 against the fuse rating, colored by margin', () => {
-        const { container } = renderView(
-            baseStatus({
-                main_fuse_a: 20,
-                phase_current_a: { '1': 26, '2': 5, '3': 19 },
-            }),
-        )
-
-        expect(screen.getByText('26.0 / 20 A')).toBeInTheDocument()
-        expect(screen.getByText('5.0 / 20 A')).toBeInTheDocument()
-        expect(screen.getByText('19.0 / 20 A')).toBeInTheDocument()
-
-        // Only L1 (26A) is over the 20A fuse rating -> exactly one bar colored "bad"
-        expect(container.querySelectorAll('.rounded-full.bg-bad')).toHaveLength(1)
+    it('shows RELIEVING while the balancer intervenes and keeps the reason accessible', () => {
+        renderView(baseStatus({ state: 'throttling', reason: 'Reduced 16A -> 10A (headroom -6.0A)' }))
+        expect(screen.getByTestId('fuse-badge')).toHaveTextContent('RELIEVING')
+        expect(screen.getByText(/Reduced 16A -> 10A/)).toBeInTheDocument()
     })
 
-    it('omits idle EV chargers and shows active (non-idle) ones', () => {
+    it('shows WATCHING HEAT while a phase heats up without intervention', () => {
         renderView(
             baseStatus({
-                ev: [
-                    {
-                        charger_id: 'idle-charger',
-                        charger_name: 'Idle Charger',
-                        setpoint_a: null,
-                        planned_target_a: null,
-                        state: 'idle',
-                        reason: '',
-                    },
-                    {
-                        charger_id: 'throttled-charger',
-                        charger_name: 'Garage EV',
-                        setpoint_a: 10,
-                        planned_target_a: null,
-                        state: 'throttling',
-                        reason: 'Reduced due to headroom',
-                    },
-                ],
+                phase_heat_percent: { 1: 5, 2: 50, 3: 5 },
+                phase_heat_state: { 1: 'cold', 2: 'heating', 3: 'cold' },
+                fuse_safety_percent: 80,
             }),
         )
-
-        expect(screen.queryByText('Idle Charger')).not.toBeInTheDocument()
-        expect(screen.getByText('Garage EV')).toBeInTheDocument()
-        expect(screen.getByText('Throttling')).toBeInTheDocument()
+        expect(screen.getByTestId('fuse-badge')).toHaveTextContent('WATCHING HEAT')
+        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · HEAT 50%')
     })
 
-    it('shows the 1-phase relief state, even when the charger is otherwise idle', () => {
+    it('calls out amps over the rating and heat', () => {
         renderView(
             baseStatus({
-                ev: [
-                    {
-                        charger_id: 'goe',
-                        charger_name: 'go-e',
-                        setpoint_a: 14,
-                        planned_target_a: 16,
-                        state: 'idle',
-                        reason: 'At target',
-                        phase_mode: 1,
-                        relief_1p: true,
-                        relief_reason: '1-phase on L1 — relieving L3',
-                        phase_1_line: 1,
-                    },
-                ],
+                main_fuse_a: 16,
+                phase_current_a: { '1': 4, '2': 17.5, '3': 2 },
+                phase_heat_percent: { 1: 0, 2: 50, 3: 0 },
+                phase_heat_state: { 1: 'cold', 2: 'heating', 3: 'cold' },
             }),
         )
-
-        expect(screen.getByText('go-e')).toBeInTheDocument()
-        expect(screen.getByTestId('lb-compact-relief')).toHaveTextContent('1-phase on L1 — relieving L3')
+        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · +1.5 A OVER · HEAT 50%')
     })
 
-    it('falls back to the configured 1-phase line when no relief reason is known', () => {
-        renderView(
-            baseStatus({
-                ev: [
-                    {
-                        charger_id: 'goe',
-                        charger_name: 'go-e',
-                        setpoint_a: 6,
-                        planned_target_a: 16,
-                        state: 'throttling',
-                        reason: 'Ramping',
-                        relief_1p: true,
-                        relief_reason: null,
-                        phase_1_line: 2,
-                    },
-                ],
-            }),
-        )
-
-        expect(screen.getByTestId('lb-compact-relief')).toHaveTextContent('1-phase on L2')
+    it('draws no heat arc for a heat of zero', () => {
+        const { container } = renderView(baseStatus({ phase_heat_percent: { 1: 0, 2: 0, 3: 0 } }))
+        // only the three faint tracks, no coloured arc layers
+        expect(container.querySelectorAll('path')).toHaveLength(3)
     })
 
-    it('omits non-shed loads and shows only actively shed ones', () => {
+    it('renders one radar per point', () => {
+        renderView(baseStatus())
+        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(1)
+        expect(screen.getByText('L1', { selector: 'text' })).toBeInTheDocument()
+    })
+
+    it('lists devices as chips and highlights a cut charger', () => {
         renderView(
             baseStatus({
+                ev: [ev({ setpoint_a: 10, planned_target_a: 16, state: 'throttling' })],
                 shed: [
                     {
-                        load_id: 'main_tank',
+                        load_id: 'water',
                         device_type: 'water_heater',
                         shed: true,
                         actively_shedding: false,
                         reason: 'Planned off',
                     },
-                    { load_id: 'legacy_load', device_type: 'other', shed: true, reason: '' },
-                    {
-                        load_id: 'pool_pump',
-                        device_type: 'other',
-                        shed: true,
-                        actively_shedding: true,
-                        reason: 'Over limit',
-                    },
                 ],
             }),
         )
-
-        expect(screen.queryByText(/main_tank/)).not.toBeInTheDocument()
-        expect(screen.queryByText(/legacy_load/)).not.toBeInTheDocument()
-        expect(screen.getByText(/pool_pump/)).toBeInTheDocument()
+        const chips = screen.getAllByTestId('device-chip')
+        expect(chips[0]).toHaveTextContent('Tesla16→10 A')
+        expect(chips[0]).toHaveAttribute('data-cut', 'true')
+        expect(chips[1]).toHaveTextContent('waterOFF')
+        expect(chips[1]).not.toHaveAttribute('data-cut')
     })
 
-    it.each([false, undefined])('omits routine off warnings and headings (active=%s)', (active) => {
+    it('marks an actively shed load, paused charger and capped battery as cut', () => {
         renderView(
             baseStatus({
-                shed: [
-                    {
-                        load_id: 'main_tank',
-                        device_type: 'water_heater',
-                        shed: true,
-                        actively_shedding: active,
-                        reason: 'Planned off',
-                    },
-                ],
-            }),
-        )
-        expect(screen.queryByText(/Shed:/)).not.toBeInTheDocument()
-        expect(screen.queryByText('Shedding Loads')).not.toBeInTheDocument()
-    })
-
-    it('shows a throttled house battery with planned vs capped kW', () => {
-        renderView(
-            baseStatus({
+                ev: [ev({ setpoint_a: null })],
+                shed: [{ load_id: 'pool', device_type: 'other', shed: true, actively_shedding: true, reason: '' }],
                 battery: { planned_w: 10000, cap_w: 7000, state: 'throttling', reason: 'capped', phases: [1, 2, 3] },
             }),
         )
-        expect(screen.getByTestId('lb-compact-battery')).toHaveTextContent('House battery')
-        expect(screen.getByText('7.0 kW (planned 10.0 kW)')).toBeInTheDocument()
+        const chips = screen.getAllByTestId('device-chip')
+        expect(chips.map((c) => c.textContent)).toEqual(['TeslaPAUSED', 'Battery10→7 kW', 'poolSHED'])
+        chips.forEach((c) => expect(c).toHaveAttribute('data-cut', 'true'))
     })
 
-    it('hides an idle battery', () => {
+    it('hides an idle battery and wraps every chip in one row without an overflow count', () => {
         renderView(
             baseStatus({
-                battery: { planned_w: 10000, cap_w: 10000, state: 'idle', reason: '', phases: [1, 2, 3] },
+                ev: [ev({ charger_id: 'a', charger_name: 'A' }), ev({ charger_id: 'b', charger_name: 'B' })],
+                shed: [
+                    { load_id: 'c', device_type: 'other', shed: false, reason: '' },
+                    { load_id: 'd', device_type: 'other', shed: false, reason: '' },
+                ],
+                battery: { planned_w: 0, cap_w: 0, state: 'idle', reason: '', phases: [1, 2, 3] },
             }),
         )
-        expect(screen.queryByTestId('lb-compact-battery')).not.toBeInTheDocument()
+        const chips = screen.getAllByTestId('device-chip')
+        expect(chips).toHaveLength(4)
+        expect(chips[0].parentElement?.parentElement).toHaveClass('flex-wrap')
+        expect(screen.queryByText('+1')).not.toBeInTheDocument()
+    })
+
+    it('uses the short chip form: 1P tag, no measured draw or power source, fail-safe', () => {
+        renderView(
+            baseStatus({
+                ev: [
+                    ev({ setpoint_a: 6, planned_target_a: 8, measured_a: 5.4, relief_1p: true, phase_1_line: 2 }),
+                    ev({
+                        charger_id: 'b',
+                        charger_name: 'Zoe',
+                        setpoint_a: 6,
+                        planned_target_a: 16,
+                        state: 'stale_fallback',
+                    }),
+                ],
+                shed: [
+                    {
+                        load_id: 'water',
+                        device_type: 'water_heater',
+                        shed: false,
+                        reason: '',
+                        power_w: 3000,
+                        power_source: 'sensor',
+                    },
+                ],
+            }),
+        )
+        const chips = screen.getAllByTestId('device-chip')
+        expect(chips[0]).toHaveTextContent('Tesla8→6 A1P L2')
+        expect(chips[0]).not.toHaveTextContent(/draws/)
+        expect(chips[1]).toHaveTextContent('ZoeFAIL-SAFE 6 A')
+        expect(chips[1]).toHaveAttribute('data-cut', 'true')
+        expect(chips[2]).toHaveTextContent(/^waterON$/)
+    })
+
+    it('shows the reason in a popover on hover, focus and tap', () => {
+        renderView(
+            baseStatus({
+                ev: [
+                    ev({
+                        setpoint_a: 10,
+                        planned_target_a: 16,
+                        state: 'throttling',
+                        reason: 'Throttled to relieve Grid L2',
+                    }),
+                ],
+            }),
+        )
+        const chip = screen.getByTestId('device-chip')
+        fireEvent.pointerEnter(chip.parentElement!, { pointerType: 'mouse' })
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Throttled to relieve Grid L2')
+        fireEvent.pointerLeave(chip.parentElement!, { pointerType: 'mouse' })
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+        fireEvent.focus(chip)
+        expect(screen.getByRole('tooltip')).toBeInTheDocument()
+        fireEvent.blur(chip)
+        fireEvent.click(chip)
+        expect(screen.getByRole('tooltip')).toBeInTheDocument()
     })
 })

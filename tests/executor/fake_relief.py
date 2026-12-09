@@ -7,13 +7,17 @@ from executor.fuse_model import Relief
 
 
 class InstantRelief:
-    def __init__(self, config: LoadBalancingConfig, tolerance_a: float = 0):
+    def __init__(
+        self, config: LoadBalancingConfig, tolerance_a: float = 0, rating: int | None = None
+    ):
         self.config = config
         self.tolerance_a = tolerance_a
+        self.rating = rating
         self.hot: set[int] = set()
 
     def relief_needed(self, phase: int, momentary_a: float, now: datetime, stale: bool) -> Relief:
-        rating = self.config.main_fuse_a or 0
+        points = self.config.protection_points
+        rating = self.rating or (points[0].rating_a if points else 0) or 0
         if stale:
             return Relief()
         return Relief(max(0, momentary_a - rating - self.tolerance_a), momentary_a > rating * 1.25)

@@ -9,15 +9,15 @@ module.exports = {
                 mono: ['var(--font-mono)'],
             },
             fontSize: {
-                'xs': ['0.625rem', { lineHeight: '1' }],      // 10px
-                'sm': ['0.6875rem', { lineHeight: '1.3' }],   // 11px
-                'base': ['0.75rem', { lineHeight: '1.4' }],   // 12px
-                'md': ['0.8125rem', { lineHeight: '1.4' }],   // 13px
-                'lg': ['0.875rem', { lineHeight: '1.45' }],   // 14px
-                'xl': ['1rem', { lineHeight: '1.5' }],        // 16px
-                '2xl': ['1.125rem', { lineHeight: '1.4' }],   // 18px
-                '3xl': ['1.5rem', { lineHeight: '1.3' }],     // 24px
-                '4xl': ['1.75rem', { lineHeight: '1.2' }],    // 28px
+                xs: ['0.625rem', { lineHeight: '1' }], // 10px
+                sm: ['0.6875rem', { lineHeight: '1.3' }], // 11px
+                base: ['0.75rem', { lineHeight: '1.4' }], // 12px
+                md: ['0.8125rem', { lineHeight: '1.4' }], // 13px
+                lg: ['0.875rem', { lineHeight: '1.45' }], // 14px
+                xl: ['1rem', { lineHeight: '1.5' }], // 16px
+                '2xl': ['1.125rem', { lineHeight: '1.4' }], // 18px
+                '3xl': ['1.5rem', { lineHeight: '1.3' }], // 24px
+                '4xl': ['1.75rem', { lineHeight: '1.2' }], // 28px
             },
             spacing: {
                 'ds-1': 'var(--space-1)',
@@ -51,20 +51,29 @@ module.exports = {
                 peak: 'rgb(var(--color-peak) / <alpha-value>)',
                 night: 'rgb(var(--color-night) / <alpha-value>)',
                 ai: 'rgb(var(--color-ai) / <alpha-value>)',
+                'radar-mint': 'rgb(var(--color-radar-mint) / <alpha-value>)',
+                'radar-mint-halo': 'rgb(var(--color-radar-mint-halo) / <alpha-value>)',
+                'radar-gold': 'rgb(var(--color-radar-gold) / <alpha-value>)',
+                'radar-gold-halo': 'rgb(var(--color-radar-gold-halo) / <alpha-value>)',
+                'radar-coral': 'rgb(var(--color-radar-coral) / <alpha-value>)',
+                'radar-coral-halo': 'rgb(var(--color-radar-coral-halo) / <alpha-value>)',
+                'phase-l1': 'rgb(var(--color-phase-l1) / <alpha-value>)',
+                'phase-l2': 'rgb(var(--color-phase-l2) / <alpha-value>)',
+                'phase-l3': 'rgb(var(--color-phase-l3) / <alpha-value>)',
             },
             borderRadius: {
                 'ds-sm': 'var(--radius-sm)',
                 'ds-md': 'var(--radius-md)',
                 'ds-lg': 'var(--radius-lg)',
                 'ds-xl': 'var(--radius-xl)',
-                'xl2': '1.25rem',
-                'pill': 'var(--radius-pill)',
+                xl2: '1.25rem',
+                pill: 'var(--radius-pill)',
             },
             boxShadow: {
                 float: 'var(--shadow-float)',
                 'section-float': 'var(--shadow-section)',
-                inset1: 'var(--shadow-inset1)'
-            }
+                inset1: 'var(--shadow-inset1)',
+            },
         },
     },
     plugins: [],

@@ -14,13 +14,13 @@ from executor.config import (
     ControllerConfig,
     ExecutorConfig,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
     WaterHeaterDeviceConfig,
 )
 from executor.engine import ExecutorEngine
 from executor.load_balancer import LoadBalancer
+from tests.executor.lb_config import lb_config
 
 
 @pytest.fixture
@@ -43,7 +43,12 @@ def _make_engine(temp_schedule, heaters, states):
         controller=ControllerConfig(),
         water_heater_devices=heaters,
         has_water_heater=True,
-        load_balancing=LoadBalancingConfig(enabled=True, sensor_stale_after_s=30),
+        load_balancing=lb_config(
+            enabled=True,
+            main_fuse_a=16,
+            sensor_stale_after_s=30,
+            sensors=("sensor.l1", "sensor.l2", "sensor.l3"),
+        ),
     )
     full_config = {
         "system": {"grid_meter_type": "net"},
@@ -86,10 +91,10 @@ def _make_engine(temp_schedule, heaters, states):
 def _balancer_stale(engine, state) -> bool:
     lb = LoadBalancer(engine.config.load_balancing)
     now = datetime.now(UTC)
-    return any(
-        lb._is_stale(p, state.grid_current_a or {}, state.grid_current_updated_at or {}, now)
-        for p in (1, 2, 3)
-    )
+    point = lb.points[0]
+    point.current = state.grid_current_a or {}
+    point.updated_at = state.grid_current_updated_at or {}
+    return any(lb._is_stale(p, now) for p in (1, 2, 3))
 
 
 @pytest.mark.asyncio

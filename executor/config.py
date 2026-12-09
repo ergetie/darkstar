@@ -7,6 +7,7 @@ Loads and validates the executor configuration from config.yaml.
 import copy
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -257,6 +258,16 @@ class GiveWayOrderEntry:
     kind: str = "shed"  # "charger" | "shed" | "battery"
     id: str = ""
 
+    @property
+    def key(self) -> str:
+        """Carries-list device key: charger:<id>, shed:<id> or battery."""
+        return device_key(self.kind, self.id)
+
+
+def device_key(kind: str, entry_id: str) -> str:
+    """Key of a give-way entry in a protection point's carries list."""
+    return "battery" if kind == "battery" else f"{kind}:{entry_id}"
+
 
 @dataclass(frozen=True)
 class FuseCustomPoint:
@@ -264,14 +275,63 @@ class FuseCustomPoint:
     time_s: float
 
 
+POINT_POSITIONS = ("grid", "house", "unspecified")
+MAX_PROTECTION_POINTS = 4
+DEFAULT_PHASE_SIGN = "import_positive"
+PHASE_KEYS = ("l1", "l2", "l3")
+_DEFAULT_CUSTOM_POINTS = (FuseCustomPoint(130, 1200), FuseCustomPoint(300, 4))
+
+
+@dataclass(frozen=True)
+class ProtectionPointConfig:
+    """One protection point: a measurement location with its own rating and curve.
+
+    `rating_a` is the effective rating (a `grid` point's is system.grid.main_fuse_a,
+    resolved at load). `not_carried` lists the device keys the point does not pass;
+    None means absent (default: everything carried, except the battery on a
+    `house` point).
+    """
+
+    id: str
+    name: str = ""
+    position: str = "unspecified"
+    rating_a: int | None = None
+    phase_sensors: tuple[str, str, str] = ("", "", "")
+    phase_sign: str = DEFAULT_PHASE_SIGN
+    fuse_preset: str = "typ_c"
+    fuse_safety_percent: float | None = None
+    fuse_custom_points: tuple[FuseCustomPoint, ...] = _DEFAULT_CUSTOM_POINTS
+    not_carried: tuple[str, ...] | None = None
+
+    @property
+    def label(self) -> str:
+        return self.name or self.id
+
+    @property
+    def effective_safety_percent(self) -> float:
+        """The action threshold: explicit, else the preset's default (Diazed gG 65, else 80)."""
+        if self.fuse_safety_percent is not None:
+            return self.fuse_safety_percent
+        return 65 if self.fuse_preset == "diazed_gg" else 80
+
+    def carries(self, key: str) -> bool:
+        """Whether the device `key` passes through this point."""
+        if self.not_carried is None:
+            return not (key == "battery" and self.position == "house")
+        return key not in self.not_carried
+
+
 @dataclass
 class LoadBalancingConfig:
     """Real-time per-phase load balancing (fuse protection) configuration."""
 
     enabled: bool = False
-    # Sourced from system.grid.main_fuse_a in YAML; folded in here for convenience
-    # since it is always consumed alongside the rest of this config as a unit.
-    main_fuse_a: int | None = None
+    # Protection points (at most MAX_PROTECTION_POINTS); each has its own
+    # sensors, rating, curve and carries list.
+    protection_points: list[ProtectionPointConfig] = field(default_factory=lambda: [])
+    # Set when the points cannot be used (invalid list, or legacy single-fuse
+    # keys left unmigrated); the balancer then reports unconfigured with it.
+    unconfigured_reason: str | None = None
     # Anti-flap delay for restoring shed loads, escalating a stale phase
     # sensor from the minimum-current fallback to a pause, and the EV surplus
     # controller's resume. Balancer-paused chargers re-fit via
@@ -282,14 +342,9 @@ class LoadBalancingConfig:
     # this long; repeated pauses shortly after a re-fit lengthen it (D17).
     resume_confirm_s: int = 10
     # Increases, resume, restore and the return to 3-phase keep every phase's
-    # averaged current at or below this share of main_fuse_a (supersedes the
+    # averaged current at or below this share of the point's rating (supersedes the
     # legacy resume_margin_percent). Never triggers a reduction by itself.
     target_margin_percent: float = 85.0
-    fuse_preset: str = "typ_c"
-    fuse_safety_percent: float | None = None
-    fuse_custom_points: list[FuseCustomPoint] = field(
-        default_factory=lambda: [FuseCustomPoint(130, 1200), FuseCustomPoint(300, 4)]
-    )
     # Rolling-average window for increases/resume/restore/return to 3-phase.
     ramp_up_window_s: int = 60
     increase_step_a: int = 1
@@ -316,9 +371,6 @@ class LoadBalancingConfig:
     max_step_interval_s: int = 30
     write_deadband_percent: float = 2.0
     pending_timeout_s: int = 60
-    # Which sign of the per-phase readings means import ("import_positive" or
-    # "import_negative"); the other sign (export) counts as 0 A (D11).
-    phase_sign: str = "import_positive"
 
 
 @dataclass
@@ -435,17 +487,17 @@ MIN_ON_OFF_RANGE: tuple[float, float] = (0.0, 3600.0)
 PHASE_SIGN_VALUES: tuple[str, ...] = ("import_positive", "import_negative")
 
 
-def validate_fuse_settings(lb: dict[str, Any]) -> list[str]:
-    """Shared loader/API validation; inactive custom points are ignored."""
+def validate_fuse_settings(lb: dict[str, Any], path: str = "load_balancing") -> list[str]:
+    """Shared loader/API validation of one point's curve settings; inactive custom points are ignored."""
     errors: list[str] = []
     preset = lb.get("fuse_preset", "typ_c")
     if preset not in FUSE_PRESETS:
-        errors.append("load_balancing.fuse_preset must be typ_c, diazed_gg or custom")
+        errors.append(f"{path}.fuse_preset must be typ_c, diazed_gg or custom")
     safety = lb.get("fuse_safety_percent")
     if safety is not None and (
         isinstance(safety, bool) or not isinstance(safety, int | float) or not 50 <= safety <= 100
     ):
-        errors.append("load_balancing.fuse_safety_percent must be a number in range 50-100")
+        errors.append(f"{path}.fuse_safety_percent must be a number in range 50-100")
     if preset == "custom":
         raw_points: Any = lb.get(
             "fuse_custom_points",
@@ -470,7 +522,7 @@ def validate_fuse_settings(lb: dict[str, Any]) -> list[str]:
                         valid = False
         if not valid:
             errors.append(
-                "load_balancing.fuse_custom_points must contain exactly two points: overload_percent 101-1000, time_s 0.5-86400"
+                f"{path}.fuse_custom_points must contain exactly two points: overload_percent 101-1000, time_s 0.5-86400"
             )
         else:
             first, second = sorted(points, key=lambda p: p["overload_percent"])
@@ -479,27 +531,176 @@ def validate_fuse_settings(lb: dict[str, Any]) -> list[str]:
                 or first["time_s"] <= second["time_s"]
             ):
                 errors.append(
-                    "load_balancing.fuse_custom_points: higher overload_percent must have strictly shorter time_s"
+                    f"{path}.fuse_custom_points: higher overload_percent must have strictly shorter time_s"
                 )
     return errors
 
 
-def _load_fuse_settings(lb: dict[str, Any]) -> dict[str, Any]:
-    errors = validate_fuse_settings(lb)
-    if errors:
-        for error in errors:
+POINT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def point_path(raw: Any, index: int) -> str:
+    """Config path naming one protection point: by id when it has one, else by index."""
+    point_id: Any = cast("dict[str, Any]", raw).get("id") if isinstance(raw, dict) else None
+    label = point_id if isinstance(point_id, str) and point_id else str(index)
+    return f"load_balancing.protection_points[{label}]"
+
+
+def _valid_rating(value: Any) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and 1 <= value <= 125
+        and float(value).is_integer()
+    )
+
+
+def validate_protection_points(
+    raw_points: Any, main_fuse_a: Any, *, require_points: bool = True
+) -> list[str]:
+    """Shared loader/API validation of load_balancing.protection_points (enabled only).
+
+    Every message names `load_balancing.protection_points`, the point and the fix.
+    """
+    base = "load_balancing.protection_points"
+    errors: list[str] = []
+    if raw_points is None:
+        raw_points = []
+    if not isinstance(raw_points, list):
+        return [f"{base} must be a list of protection points"]
+    points = cast("list[Any]", raw_points)
+    if not points:
+        if require_points:
+            errors.append(f"{base} is empty — add at least one protection point")
+        return errors
+    if len(points) > MAX_PROTECTION_POINTS:
+        errors.append(f"{base} has {len(points)} points — at most {MAX_PROTECTION_POINTS} allowed")
+    seen_ids: set[str] = set()
+    positions: dict[str, int] = {}
+    for index, raw in enumerate(points):
+        path = point_path(raw, index)
+        if not isinstance(raw, dict):
+            errors.append(f"{path} must be an object")
+            continue
+        point = cast("dict[str, Any]", raw)
+        point_id = point.get("id")
+        if not isinstance(point_id, str) or not POINT_ID_PATTERN.match(point_id):
+            errors.append(f"{path}.id must be a slug (lowercase letters, digits, '-' or '_')")
+        elif point_id in seen_ids:
+            errors.append(f"{path}.id is a duplicate — give every point its own id")
+        else:
+            seen_ids.add(point_id)
+        position = point.get("position", "unspecified")
+        if position not in POINT_POSITIONS:
+            errors.append(f"{path}.position must be one of {', '.join(POINT_POSITIONS)}")
+        else:
+            positions[position] = positions.get(position, 0) + 1
+            if position in ("grid", "house") and positions[position] > 1:
+                errors.append(f"{path}.position: only one {position} point is allowed")
+        if position == "grid":
+            if not _valid_rating(main_fuse_a):
+                errors.append(
+                    f"{path} (grid) needs system.grid.main_fuse_a between 1 and 125 A — "
+                    "set it in the System settings"
+                )
+        elif not _valid_rating(point.get("rating_a")):
+            errors.append(f"{path}.rating_a must be a whole number of amperes between 1 and 125")
+        sensors: Any = point.get("phase_sensors")
+        for key in PHASE_KEYS:
+            value = cast("dict[str, Any]", sensors).get(key) if isinstance(sensors, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                errors.append(
+                    f"{path}.phase_sensors.{key} is not configured — select the "
+                    f"{key.upper()} current or power sensor"
+                )
+        sign = point.get("phase_sign")
+        if sign is not None and sign not in PHASE_SIGN_VALUES:
+            errors.append(f"{path}.phase_sign must be one of {', '.join(PHASE_SIGN_VALUES)}")
+        errors.extend(validate_fuse_settings(point, path))
+        not_carried = point.get("not_carried")
+        if not_carried is not None and (
+            not isinstance(not_carried, list)
+            or not all(isinstance(k, str) for k in cast("list[Any]", not_carried))
+        ):
+            errors.append(f"{path}.not_carried must be a list of device keys")
+    return errors
+
+
+def _parse_point(raw: dict[str, Any], main_fuse_a: int | None) -> ProtectionPointConfig:
+    """Lenient parse of one point; validation is a separate step (enabled only)."""
+    point_id = str(raw.get("id", "")).strip()
+    position = raw.get("position", "unspecified")
+    if position not in POINT_POSITIONS:
+        position = "unspecified"
+    if position == "grid":
+        rating = main_fuse_a
+    else:
+        rating_raw = raw.get("rating_a")
+        rating = int(cast("float", rating_raw)) if _valid_rating(rating_raw) else None
+    sensors_raw: Any = raw.get("phase_sensors")
+    sensors = tuple(
+        str(cast("dict[str, Any]", sensors_raw).get(key) or "").strip()
+        if isinstance(sensors_raw, dict)
+        else ""
+        for key in PHASE_KEYS
+    )
+    fuse_errors = validate_fuse_settings(raw, point_path(raw, 0))
+    preset = raw.get("fuse_preset", "typ_c")
+    safety = raw.get("fuse_safety_percent")
+    custom = _DEFAULT_CUSTOM_POINTS
+    if fuse_errors:
+        for error in fuse_errors:
             logger.warning("%s — using default fuse settings", error)
-        return {}
-    settings: dict[str, Any] = {
-        "fuse_preset": lb.get("fuse_preset", "typ_c"),
-        "fuse_safety_percent": lb.get("fuse_safety_percent"),
-    }
-    if settings["fuse_preset"] == "custom" and "fuse_custom_points" in lb:
-        settings["fuse_custom_points"] = [
+        preset, safety = "typ_c", None
+    elif preset == "custom" and isinstance(raw.get("fuse_custom_points"), list):
+        custom = tuple(
             FuseCustomPoint(float(p["overload_percent"]), float(p["time_s"]))
-            for p in sorted(lb["fuse_custom_points"], key=lambda p: p["overload_percent"])
-        ]
-    return settings
+            for p in sorted(raw["fuse_custom_points"], key=lambda p: p["overload_percent"])
+        )
+    not_carried_raw: Any = raw.get("not_carried")
+    not_carried = (
+        tuple(str(k) for k in cast("list[Any]", not_carried_raw))
+        if isinstance(not_carried_raw, list)
+        else None
+    )
+    return ProtectionPointConfig(
+        id=point_id,
+        name=str(raw.get("name") or ""),
+        position=position,
+        rating_a=rating,
+        phase_sensors=cast("tuple[str, str, str]", sensors),
+        phase_sign=_phase_sign(raw.get("phase_sign")),
+        fuse_preset=preset,
+        fuse_safety_percent=float(safety) if safety is not None else None,
+        fuse_custom_points=custom,
+        not_carried=not_carried,
+    )
+
+
+# Single-fuse keys replaced by protection_points; found on load means the boot
+# migration did not complete (no fallback to them).
+LEGACY_FUSE_KEYS: tuple[tuple[str, ...], ...] = (
+    ("load_balancing", "protected_fuse_a"),
+    ("load_balancing", "fuse_preset"),
+    ("load_balancing", "fuse_safety_percent"),
+    ("load_balancing", "fuse_custom_points"),
+    ("load_balancing", "phase_sign"),
+    ("input_sensors", "grid_current_l1"),
+    ("input_sensors", "grid_current_l2"),
+    ("input_sensors", "grid_current_l3"),
+)
+_legacy_warned = False
+
+
+def legacy_fuse_keys(data: dict[str, Any]) -> list[str]:
+    """Dotted names of the single-fuse keys still present in `data`."""
+    found: list[str] = []
+    for section, key in LEGACY_FUSE_KEYS:
+        container: Any = data.get(section)
+        if isinstance(container, dict) and key in container:
+            found.append(f"{section}.{key}")
+    return found
 
 
 def _ranged_number(raw: Any, key: str, valid: tuple[float, float], default: float) -> float:
@@ -577,19 +778,19 @@ def _positive_float_or_none(raw: Any, key: str) -> float | None:
 
 
 def _phase_sign(raw: Any) -> str:
-    """load_balancing.phase_sign: invalid -> the import_positive default (logged)."""
+    """A point's phase_sign: invalid -> the import_positive default (logged)."""
     if raw is None:
-        return LoadBalancingConfig.phase_sign
+        return DEFAULT_PHASE_SIGN
     value = str(raw).strip().lower()
     if value in PHASE_SIGN_VALUES:
         return value
     logger.warning(
-        "load_balancing.phase_sign=%r must be one of %s — using %s",
+        "protection point phase_sign=%r must be one of %s — using %s",
         raw,
         ", ".join(PHASE_SIGN_VALUES),
-        LoadBalancingConfig.phase_sign,
+        DEFAULT_PHASE_SIGN,
     )
-    return LoadBalancingConfig.phase_sign
+    return DEFAULT_PHASE_SIGN
 
 
 def _water_heater_phases(data: dict[str, Any], device_id: str) -> list[int]:
@@ -644,22 +845,34 @@ def _parse_load_balancing_config(
         data.get("load_balancing", {}) if isinstance(data.get("load_balancing"), dict) else {}
     )
 
-    protected_raw = lb_data.get("protected_fuse_a")
-    if protected_raw is not None:
-        if (
-            isinstance(protected_raw, int | float)
-            and not isinstance(protected_raw, bool)
-            and math.isfinite(protected_raw)
-            and 1 <= protected_raw <= 125
-            and float(protected_raw).is_integer()
-        ):
-            main_fuse_a = int(protected_raw)
-        else:
-            logger.warning(
-                "Invalid load_balancing.protected_fuse_a: %r; protection unconfigured",
-                protected_raw,
+    enabled = bool(lb_data.get("enabled", False))
+    raw_points: Any = lb_data.get("protection_points")
+    points: list[ProtectionPointConfig] = []
+    unconfigured_reason: str | None = None
+    if isinstance(raw_points, list):
+        points = [
+            _parse_point(cast("dict[str, Any]", item), main_fuse_a)
+            for item in cast("list[Any]", raw_points)
+            if isinstance(item, dict)
+        ][:MAX_PROTECTION_POINTS]
+    legacy = legacy_fuse_keys(data)
+    if legacy and not points:
+        # The boot migration did not complete: never fall back to the old keys.
+        global _legacy_warned
+        unconfigured_reason = (
+            "Legacy single-fuse settings were not migrated to "
+            f"load_balancing.protection_points ({', '.join(legacy)}); restart to retry the migration"
+        )
+        if not _legacy_warned:
+            _legacy_warned = True
+            logger.warning("%s — load balancing is unconfigured", unconfigured_reason)
+    elif enabled:
+        errors = validate_protection_points(raw_points, main_fuse_a)
+        if errors:
+            unconfigured_reason = errors[0] + (
+                f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
             )
-            main_fuse_a = None
+            logger.warning("Load balancing unconfigured: %s", "; ".join(errors))
 
     loads_raw = lb_data.get("loads", [])
     loads: list[BalancedLoadConfig] = []
@@ -742,8 +955,9 @@ def _parse_load_balancing_config(
             give_way_order.append(GiveWayOrderEntry(kind=kind, id=entry_id))
 
     return LoadBalancingConfig(
-        enabled=bool(lb_data.get("enabled", False)),
-        main_fuse_a=main_fuse_a,
+        enabled=enabled,
+        protection_points=points,
+        unconfigured_reason=unconfigured_reason,
         resume_delay_s=int(lb_data.get("resume_delay_s", LoadBalancingConfig.resume_delay_s)),
         target_margin_percent=_ranged_number(
             resolve_target_margin_percent(lb_data),
@@ -759,7 +973,6 @@ def _parse_load_balancing_config(
                 LoadBalancingConfig.resume_confirm_s,
             )
         ),
-        **_load_fuse_settings(lb_data),
         ramp_up_window_s=int(
             _ranged_number(
                 lb_data.get("ramp_up_window_s", LoadBalancingConfig.ramp_up_window_s),
@@ -799,7 +1012,6 @@ def _parse_load_balancing_config(
                 LoadBalancingConfig.pending_timeout_s,
             )
         ),
-        phase_sign=_phase_sign(lb_data.get("phase_sign")),
     )
 
 
@@ -893,24 +1105,12 @@ def battery_give_way_available(data: dict[str, Any]) -> bool:
     return "charge" in profile.modes
 
 
-def effective_load_balancing_selection(
-    data: dict[str, Any], *, resolve_protected_fuse: bool = True
-) -> dict[str, Any]:
+def effective_load_balancing_selection(data: dict[str, Any]) -> dict[str, Any]:
     """Materialize legacy automatic participation without mutating input or disk."""
     raw = data.get("load_balancing", {})
     result: dict[str, Any] = (
         copy.deepcopy(cast("dict[str, Any]", raw)) if isinstance(raw, dict) else {}
     )
-    if resolve_protected_fuse and result.get("protected_fuse_a") is None:
-        system_data = data.get("system", {})
-        grid: Any = (
-            cast("dict[str, Any]", system_data).get("grid", {})
-            if isinstance(system_data, dict)
-            else {}
-        )
-        result["protected_fuse_a"] = (
-            cast("dict[str, Any]", grid).get("main_fuse_a") if isinstance(grid, dict) else None
-        )
     if result.get("auto_include_devices") is False:
         return result
     system = data.get("system", {})

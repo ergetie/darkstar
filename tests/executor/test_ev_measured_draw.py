@@ -11,12 +11,12 @@ import pytest
 from sqlalchemy import create_engine
 
 from backend.learning.models import Base
-from tests.executor.fake_relief import InstantRelief
-
-from executor.config import EVChargerDeviceConfig, ExecutorConfig, LoadBalancingConfig
+from executor.config import EVChargerDeviceConfig, ExecutorConfig
 from executor.engine import EV_DRAW_SETTLE_S, EVChargerState, ExecutorEngine
 from executor.ev_surplus import EVSurplusController, PhaseModeController
 from executor.load_balancer import EVBalancerInput, EVBalancerOutput, LoadBalancer
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 NOW = datetime(2026, 9, 23, 12, 0, 0)
 SETTLED = NOW - timedelta(seconds=60)
@@ -269,7 +269,7 @@ class TestSurplusUsesBaseline:
 
 
 def make_lb() -> LoadBalancer:
-    cfg = LoadBalancingConfig(
+    cfg = lb_config(
         enabled=True,
         main_fuse_a=20,
         resume_delay_s=120,

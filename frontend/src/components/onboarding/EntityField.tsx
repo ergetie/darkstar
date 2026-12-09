@@ -1,8 +1,9 @@
+import type { ReactNode } from 'react'
 import EntitySelect from '../EntitySelect'
 import type { EntityCandidate, HaDiscoveryEntity } from '../../lib/api'
 
 type Props = {
-    label: string
+    label: ReactNode
     value: string
     onChange: (value: string) => void
     entities: HaDiscoveryEntity[]

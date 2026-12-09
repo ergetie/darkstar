@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.executor.fake_relief import InstantRelief
-
-from executor.config import EVChargerDeviceConfig, LoadBalancingConfig
+from executor.config import EVChargerDeviceConfig
 from executor.engine import PHASE_SWITCH_SETTLE_S, EVChargerState, ExecutorEngine
 from executor.ev_surplus import PhaseModeController
 from executor.load_balancer import EVBalancerInput, LoadBalancer, ShedLoadInput
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 BASE = datetime(2026, 9, 25, 16, 0, 0)
 TICK_S = 5
@@ -22,7 +22,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "prod_2026_09_25_phase_history.js
 
 def make_lb(**overrides) -> LoadBalancer:
     """16 A fuse with the shipped graceful-degradation defaults."""
-    cfg = LoadBalancingConfig(enabled=True, main_fuse_a=16)
+    cfg = lb_config(enabled=True, main_fuse_a=16)
     for key, value in overrides.items():
         setattr(cfg, key, value)
     return LoadBalancer(cfg, relief_trigger=InstantRelief(cfg))
@@ -137,7 +137,7 @@ class TestTargetMarginAndPause:
         setpoint = 6
         for i in range(120):
             now = BASE + timedelta(seconds=i * TICK_S)
-            grid = {p: house + setpoint for p in (1, 2, 3)}
+            grid = dict.fromkeys((1, 2, 3), house + setpoint)
             out = lb.tick(now, grid, fresh(now), [ev(setpoint, target=10)]).ev_outputs[0]
             setpoint = out.target_a
         assert setpoint == 10  # projected 12 A <= 13.6 A
@@ -159,7 +159,7 @@ class TestTargetMarginAndPause:
         assert out.target_a == 8
 
     def test_one_second_spike_does_not_pause(self):
-        lb = LoadBalancer(LoadBalancingConfig(enabled=True, main_fuse_a=16), interval_seconds=15)
+        lb = LoadBalancer(lb_config(enabled=True, main_fuse_a=16), interval_seconds=15)
         now = warm_up(lb, {1: 10.0, 2: 10.0, 3: 10.0}, ev(6))
         now += timedelta(seconds=1)
         out = lb.tick(now, {1: 10.0, 2: 10.0, 3: 19.0}, fresh(now), [ev(6)]).ev_outputs[0]
@@ -407,7 +407,7 @@ class TestEngineGoalRiskEvaluation:
                 schedule_path=str(tmp_path / "schedule.json"),
                 timezone="Europe/Stockholm",
                 ev_chargers=[cfg],
-                load_balancing=LoadBalancingConfig(enabled=True, main_fuse_a=16),
+                load_balancing=lb_config(enabled=True, main_fuse_a=16),
             )
             engine = ExecutorEngine("config.yaml")
         engine.dispatcher = MagicMock()
@@ -846,7 +846,7 @@ class TestQuickRefit:
         for i in range(1, 7):
             t = BASE + timedelta(seconds=15 + i * TICK_S)
             own = (a_set or 0) + (b_set or 0)
-            grid = {p: house + own for p in (1, 2, 3)}
+            grid = dict.fromkeys((1, 2, 3), house + own)
             out = lb.tick(t, grid, fresh(t), [charger("a", a_set, 6), charger("b", b_set, 6)])
             a_out, b_out = out.ev_outputs
             if a_set is None and a_out.target_a is not None:

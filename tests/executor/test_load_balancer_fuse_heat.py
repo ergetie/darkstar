@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from executor.config import LoadBalancingConfig
 from executor.load_balancer import (
     BatteryBalancerInput,
     EVBalancerInput,
@@ -12,6 +11,7 @@ from executor.load_balancer import (
     ShedLoadInput,
 )
 from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 T0 = datetime(2026, 1, 1)
 
@@ -25,7 +25,7 @@ def tick(lb, seconds, amps, entries, stale=False):
 
 def balancer(**kwargs):
     return LoadBalancer(
-        LoadBalancingConfig(enabled=True, main_fuse_a=20, ramp_up_window_s=0, **kwargs),
+        lb_config(enabled=True, main_fuse_a=20, ramp_up_window_s=0, **kwargs),
         interval_seconds=15,
     )
 
@@ -188,7 +188,7 @@ def test_stale_fail_safes_freeze_heat_and_reset_on_runtime_config_change():
     assert status.ev_outputs[0].state == "paused"
     assert status.battery_output.state == "paused"
     assert lb._fuse_model.heat(3) == heat
-    lb.configure(LoadBalancingConfig(enabled=True, main_fuse_a=16), 5)
+    lb.configure(lb_config(enabled=True, main_fuse_a=16), 5)
     assert lb._fuse_model.heat(3) == 0
     assert lb._fuse_model.interval_seconds == 5
 
@@ -235,7 +235,7 @@ def test_heat_state_and_evaluation_time_follow_model_into_status_and_trace():
 
 @pytest.mark.parametrize("min_off,show_heat_reason", [(0, True), (300, False)])
 def test_shed_restore_explains_hold_only_after_off_timer(min_off, show_heat_reason):
-    cfg = LoadBalancingConfig(enabled=True, main_fuse_a=20, ramp_up_window_s=0, resume_delay_s=0)
+    cfg = lb_config(enabled=True, main_fuse_a=20, ramp_up_window_s=0, resume_delay_s=0)
     trigger = InstantRelief(cfg)
     lb = LoadBalancer(cfg, relief_trigger=trigger, interval_seconds=15)
     tank = ShedLoadInput(

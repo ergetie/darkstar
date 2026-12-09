@@ -45,7 +45,7 @@ from backend.core.ev_plug import is_unreachable_state
 from backend.core.exception_text import describe_exception
 from backend.core.ha_client import resolve_power_unit
 from backend.core.ha_timestamps import reading_timestamp
-from backend.core.power_sensors import EV_PHASE_POWER, LOAD_DEVICE_POWER
+from backend.core.power_sensors import EV_PHASE_POWER, LOAD_DEVICE_POWER, POINT_PHASE_POWER
 
 # Import existing HA config loader
 from backend.core.secrets import load_home_assistant_config
@@ -63,11 +63,13 @@ from .config import (
     BalancedLoadConfig,
     BalancedLoadType,
     EVChargerDeviceConfig,
+    ProtectionPointConfig,
     heal_give_way_order,
     load_executor_config,
     load_yaml,
 )
 from .controller import BatteryPlanState, ControllerDecision, make_decision
+from .device_history import DeviceHistoryRecorder
 from .ev_surplus import (
     EVSurplusController,
     PhaseModeController,
@@ -84,6 +86,8 @@ from .load_balancer import (
     EVBalancerOutput,
     LoadBalancer,
     LoadBalancerStatus,
+    PointReading,
+    PointStatus,
     ShedLoadInput,
     classify_phase_sensor_unit,
     planned_kw_to_amps,
@@ -95,6 +99,7 @@ from .override import (
     SystemState,
     evaluate_overrides,
 )
+from .protection_history import ProtectionHistoryRecorder
 from .tick_stats import TICK_STATS_KEY, TickFailure, TickStats
 
 logger = logging.getLogger(__name__)
@@ -128,6 +133,28 @@ REVERT_WINDOW_INTERVAL_FACTOR = 4
 
 # Minimum gap between EV charge failure/recovery replans (ev-charge-failure-detection).
 EV_FAILURE_REPLAN_COOLDOWN_S = 300
+
+
+def _point_status_payload(point: PointStatus) -> dict[str, Any]:
+    """JSON form of one protection point's balancer status."""
+    return {
+        "id": point.id,
+        "name": point.name,
+        "position": point.position,
+        "rating_a": point.rating_a,
+        "phase_current_a": point.phase_current_a,
+        "phase_headroom_a": point.phase_headroom_a,
+        "phase_heat_percent": point.phase_heat_percent,
+        "phase_heat_state": point.phase_heat_state,
+        "fuse_safety_percent": point.fuse_safety_percent,
+        "heat_sampled_at": point.heat_sampled_at,
+        "relief_a": point.relief_a,
+        "relief_active": point.relief_active,
+        "stale": point.stale,
+        "stale_phases": point.stale_phases,
+        "carries": point.carries,
+        "worst": point.worst,
+    }
 
 
 @dataclass
@@ -354,6 +381,11 @@ class ExecutorEngine:
             db_path=self._get_db_path(),
             timezone=self.config.timezone,
         )
+
+        self._protection_history = ProtectionHistoryRecorder(
+            self.history, self.config.interval_seconds
+        )
+        self._device_history = DeviceHistoryRecorder(self.history, self.config.interval_seconds)
 
         # Unthrottled tick counters behind the command_success monitor; restored
         # from system_state so a restart keeps the trailing 24 h window.
@@ -588,6 +620,8 @@ class ExecutorEngine:
             self.status.enabled = self.config.enabled
             self.status.shadow_mode = self.config.shadow_mode
             self._load_balancer.configure(self.config.load_balancing, self.config.interval_seconds)
+            self._protection_history.set_interval(self.config.interval_seconds)
+            self._device_history.set_interval(self.config.interval_seconds)
             # The dispatcher is NOT updated here: reloads can come from API
             # threads mid-tick. The next tick applies the new config snapshot
             # (see _tick_unlocked) so a running tick never sees a swap.
@@ -2056,6 +2090,8 @@ class ExecutorEngine:
             self._apply_battery_cap(decision, balancer_status)
             self.status.last_action = decision.reason
             self._last_balancer_status = balancer_status
+            self._protection_history.record(now, balancer_status)
+            self._record_device_history(now, balancer_status)
             ev_surplus_phase_mode_results.extend(
                 await self._apply_balancer_relief(
                     balancer_status, now, writes_allowed=not skip_writes
@@ -2373,6 +2409,7 @@ class ExecutorEngine:
                         "phase_heat_state": balancer_status.phase_heat_state,
                         "heat_sampled_at": balancer_status.heat_sampled_at,
                         "fuse_safety_percent": balancer_status.fuse_safety_percent,
+                        "points": [_point_status_payload(p) for p in balancer_status.points],
                         "skipped": False,
                         "error_details": None,
                     }
@@ -3048,12 +3085,15 @@ class ExecutorEngine:
         # load-balancing-power-sensors). Read full state (not just value) so
         # unit/device_class can be inspected and staleness judged from the
         # reading-freshness timestamp (last_reported, see ha_timestamps).
-        phase_entities: dict[int, str] = {}
-        for phase, key in ((1, "grid_current_l1"), (2, "grid_current_l2"), (3, "grid_current_l3")):
-            entity = input_sensors.get(key)
-            if entity:
-                phase_entities[phase] = entity
-                reads.append((f"grid_current_l{phase}", lambda e=entity: ha.get_state(e)))
+        # Each distinct phase entity is read once per tick even when several
+        # protection points share it.
+        lb_points = self.config.load_balancing.protection_points
+        phase_entity_ids: list[str] = []
+        for point in lb_points:
+            for entity in point.phase_sensors:
+                if entity and entity not in phase_entity_ids:
+                    phase_entity_ids.append(entity)
+                    reads.append((f"phase_entity:{entity}", lambda e=entity: ha.get_state(e)))
 
         voltage_entities: dict[int, str] = {}
         for phase, key in (
@@ -3186,88 +3226,22 @@ class ExecutorEngine:
 
         # Phase currents are parsed independently so no other sensor can block them.
         try:
-            if phase_entities:
+            if phase_entity_ids:
                 nominal_voltage_v = self.config.load_balancing.nominal_voltage_v
-                import_sign = (
-                    -1.0 if self.config.load_balancing.phase_sign == "import_negative" else 1.0
+                point_readings: dict[str, PointReading] = {}
+                export_phases: set[int] = set()
+                for point in lb_points:
+                    reading, point_export = self._parse_point_reading(
+                        point, results, voltage_entities, nominal_voltage_v
+                    )
+                    point_readings[point.id] = reading
+                    export_phases |= point_export
+                first_reading = point_readings.get(lb_points[0].id) if lb_points else None
+                state.point_readings = point_readings or None
+                state.grid_current_a = (first_reading.current_a or None) if first_reading else None
+                state.grid_current_updated_at = (
+                    (first_reading.updated_at or None) if first_reading else None
                 )
-                grid_current_a: dict[int, float] = {}
-                grid_current_updated_at: dict[int, datetime] = {}
-                export_phases: list[int] = []
-                for phase in phase_entities:
-                    phase_state = results.get(f"grid_current_l{phase}")
-                    if not isinstance(phase_state, dict):
-                        continue
-                    phase_state = cast("dict[str, Any]", phase_state)
-                    raw_value = self._safe_float(phase_entities[phase], phase_state.get("state"))
-                    if raw_value is None:
-                        continue
-                    # Import sign convention (phase_sign); no abs(): export
-                    # (negative after the sign) counts as 0 A below.
-                    raw_value *= import_sign
-
-                    attributes = cast("dict[str, Any]", phase_state.get("attributes") or {})
-                    unit_of_measurement = cast("str | None", attributes.get("unit_of_measurement"))
-                    device_class = cast("str | None", attributes.get("device_class"))
-                    kind = classify_phase_sensor_unit(unit_of_measurement, device_class)
-                    power_updated_at = reading_timestamp(phase_state)
-
-                    if kind == "current":
-                        grid_current_a[phase] = max(0.0, raw_value)
-                        if raw_value < 0:
-                            export_phases.append(phase)
-                        if power_updated_at is not None:
-                            grid_current_updated_at[phase] = power_updated_at
-                        continue
-
-                    if kind not in ("power_w", "power_kw"):
-                        logger.warning(
-                            "Phase L%d sensor %s has unrecognized unit %r; skipping reading",
-                            phase,
-                            phase_entities[phase],
-                            unit_of_measurement,
-                        )
-                        continue
-
-                    power_w = raw_value * 1000 if kind == "power_kw" else raw_value
-                    voltage_entity = voltage_entities.get(phase)
-                    if voltage_entity:
-                        voltage_state = results.get(f"grid_voltage_l{phase}")
-                        if not isinstance(voltage_state, dict):
-                            # Configured-but-missing voltage entity: skip this phase
-                            # entirely (no grid_current_a entry) so the balancer's
-                            # _is_stale treats it as missing → stale fail-safe fires
-                            # (force min_current_a, then pause). Never substitute the
-                            # nominal voltage for a configured-but-unreadable sensor.
-                            continue
-                        voltage_state = cast("dict[str, Any]", voltage_state)
-                        parsed_voltage = self._safe_float(
-                            voltage_entity, voltage_state.get("state")
-                        )
-                        if parsed_voltage is None:
-                            continue
-                        voltage_v = parsed_voltage
-                        voltage_updated_at = reading_timestamp(voltage_state)
-                        if power_updated_at is None or voltage_updated_at is None:
-                            reading_updated_at = None
-                        else:
-                            reading_updated_at = min(power_updated_at, voltage_updated_at)
-                    else:
-                        voltage_v = nominal_voltage_v
-                        reading_updated_at = power_updated_at
-
-                    if voltage_v <= 0:
-                        continue
-
-                    amps = power_to_current_a(power_w, voltage_v)
-                    grid_current_a[phase] = max(0.0, amps)
-                    if amps < 0:
-                        export_phases.append(phase)
-                    if reading_updated_at is not None:
-                        grid_current_updated_at[phase] = reading_updated_at
-
-                state.grid_current_a = grid_current_a or None
-                state.grid_current_updated_at = grid_current_updated_at or None
                 state.grid_export_phases = sorted(export_phases) or None
 
                 # Fresh measured voltage for the battery's W/A conversion (D11);
@@ -3578,6 +3552,7 @@ class ExecutorEngine:
                 float((dev_state.current_setpoint_a if dev_state else None) or 0),
                 charger_cfg.min_current_a,
                 now,
+                device=f"charger:{charger_cfg.id}",
             )
         decision = phase_ctrl.decide(
             now=now,
@@ -3957,12 +3932,122 @@ class ExecutorEngine:
             state.grid_current_updated_at,
             entries,
             phase_voltage_v=state.grid_voltage_v,
+            point_readings=self._point_readings_for_tick(state),
         )
+
+    def _point_readings_for_tick(self, state: SystemState) -> dict[str, PointReading] | None:
+        """Per-point readings for the balancer; `grid_current_a` and its timestamps
+        are the first point's reading and stay authoritative for it."""
+        points = self.config.load_balancing.protection_points
+        if not points:
+            return None
+        readings = dict(state.point_readings or {})
+        readings[points[0].id] = PointReading(
+            state.grid_current_a or {}, state.grid_current_updated_at or {}
+        )
+        return readings
+
+    def _parse_point_reading(
+        self,
+        point: ProtectionPointConfig,
+        results: dict[str, Any],
+        voltage_entities: dict[int, str],
+        nominal_voltage_v: float,
+    ) -> tuple[PointReading, set[int]]:
+        """One protection point's phase currents (A) and reading times, plus the
+        phases that read as export, from the tick's entity states."""
+        import_sign = -1.0 if point.phase_sign == "import_negative" else 1.0
+        current_a: dict[int, float] = {}
+        updated_at: dict[int, datetime] = {}
+        export_phases: set[int] = set()
+        for phase, entity in enumerate(point.phase_sensors, start=1):
+            if not entity:
+                continue
+            phase_state = results.get(f"phase_entity:{entity}")
+            if not isinstance(phase_state, dict):
+                continue
+            phase_state = cast("dict[str, Any]", phase_state)
+            raw_value = self._safe_float(entity, phase_state.get("state"))
+            if raw_value is None:
+                continue
+            # Import sign convention (the point's phase_sign); no abs(): export
+            # (negative after the sign) counts as 0 A below.
+            raw_value *= import_sign
+
+            attributes = cast("dict[str, Any]", phase_state.get("attributes") or {})
+            unit_of_measurement = cast("str | None", attributes.get("unit_of_measurement"))
+            device_class = cast("str | None", attributes.get("device_class"))
+            if not (unit_of_measurement or "").strip():
+                # A sensor Home Assistant gives no unit reads as the user chose (W or kW).
+                chosen = resolve_power_unit(
+                    entity,
+                    unit_of_measurement,
+                    path_key=POINT_PHASE_POWER,
+                    warn_unitless=False,
+                )
+                if chosen.source == "override":
+                    unit_of_measurement = chosen.unit
+            kind = classify_phase_sensor_unit(unit_of_measurement, device_class)
+            power_updated_at = reading_timestamp(phase_state)
+
+            if kind == "current":
+                current_a[phase] = max(0.0, raw_value)
+                if raw_value < 0:
+                    export_phases.add(phase)
+                if power_updated_at is not None:
+                    updated_at[phase] = power_updated_at
+                continue
+
+            if kind not in ("power_w", "power_kw"):
+                logger.warning(
+                    "Point %s phase L%d sensor %s has unrecognized unit %r; skipping reading",
+                    point.id,
+                    phase,
+                    entity,
+                    unit_of_measurement,
+                )
+                continue
+
+            power_w = raw_value * 1000 if kind == "power_kw" else raw_value
+            voltage_entity = voltage_entities.get(phase)
+            if voltage_entity:
+                voltage_state = results.get(f"grid_voltage_l{phase}")
+                if not isinstance(voltage_state, dict):
+                    # Configured-but-missing voltage entity: skip this phase
+                    # entirely (no current entry) so the balancer's stale check
+                    # treats it as missing → stale fail-safe fires (force
+                    # min_current_a, then pause). Never substitute the nominal
+                    # voltage for a configured-but-unreadable sensor.
+                    continue
+                voltage_state = cast("dict[str, Any]", voltage_state)
+                parsed_voltage = self._safe_float(voltage_entity, voltage_state.get("state"))
+                if parsed_voltage is None:
+                    continue
+                voltage_v = parsed_voltage
+                voltage_updated_at = reading_timestamp(voltage_state)
+                if power_updated_at is None or voltage_updated_at is None:
+                    reading_updated_at = None
+                else:
+                    reading_updated_at = min(power_updated_at, voltage_updated_at)
+            else:
+                voltage_v = nominal_voltage_v
+                reading_updated_at = power_updated_at
+
+            if voltage_v <= 0:
+                continue
+
+            amps = power_to_current_a(power_w, voltage_v)
+            current_a[phase] = max(0.0, amps)
+            if amps < 0:
+                export_phases.add(phase)
+            if reading_updated_at is not None:
+                updated_at[phase] = reading_updated_at
+        return PointReading(current_a, updated_at), export_phases
 
     # Live power below this is "off" for a shed load: not a usable restore power.
     _SHED_LIVE_POWER_MIN_W = 50.0
     # A phase reading negative this long while a load charges suggests the
-    # sensor sign is inverted (load_balancing.phase_sign).
+    # sensor sign is inverted (the point's phase_sign).
     _PHASE_EXPORT_WARN_S = 120.0
 
     def _resolve_shed_load_power(
@@ -4001,7 +4086,7 @@ class ExecutorEngine:
     ) -> None:
         """Warn (once per episode) when a phase reads negative for minutes while
         a load charges: the sensor may report import as negative, which
-        load_balancing.phase_sign corrects (D11)."""
+        the protection point's phase_sign corrects (D11)."""
         negative: set[int] = set(state.grid_export_phases or []) if charging else set()
         for phase in list(self._phase_export_since):
             if phase not in negative:
@@ -4017,7 +4102,7 @@ class ExecutorEngine:
                 logger.warning(
                     "Load balancer: phase L%d has read as export (negative, counted as 0 A) "
                     "for %ds while a load charges. If your grid sensors report import as a "
-                    "negative value, set load_balancing.phase_sign: import_negative.",
+                    "negative value, set the protection point's phase_sign: import_negative.",
                     phase,
                     int((now - since).total_seconds()),
                 )
@@ -4476,6 +4561,14 @@ class ExecutorEngine:
         """Snapshot of the load balancer's bounded decision trace (diagnostics)."""
         return self._load_balancer.trace.snapshot()
 
+    def _record_device_history(self, now: datetime, balancer_status: Any) -> None:
+        """Feed the device action history; never disturbs the tick."""
+        try:
+            enabled = balancer_status is not None and balancer_status.enabled
+            self._device_history.record(now, self.get_load_balancer_status() if enabled else None)
+        except Exception:
+            logger.warning("Load balancer device history not recorded", exc_info=True)
+
     def get_load_balancer_status(self) -> dict[str, Any]:
         """Serialize the latest balancer tick for the status surface (6.1/6.2),
         plus per-charger EV-surplus/phase-mode fields (excess-pv-priority-
@@ -4563,6 +4656,8 @@ class ExecutorEngine:
                 "tick_interval_s": self.config.interval_seconds,
                 "phase_current_a": {},
                 "phase_headroom_a": {},
+                "points": [],
+                "worst_point": None,
                 "measured_surplus_kw": self._last_measured_surplus_kw,
                 "ev": ev_list,
                 "shed": [],
@@ -4582,6 +4677,8 @@ class ExecutorEngine:
             "phase_heat_state": status.phase_heat_state,
             "heat_sampled_at": status.heat_sampled_at,
             "fuse_safety_percent": status.fuse_safety_percent,
+            "points": [_point_status_payload(point) for point in status.points],
+            "worst_point": status.worst_point,
             "measured_surplus_kw": self._last_measured_surplus_kw,
             "ev": ev_list,
             "shed": [

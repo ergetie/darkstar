@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from executor.config import effective_load_balancing_selection, load_executor_config
+from tests.executor.lb_config import lb_config
 
 
 def legacy_config():
@@ -66,54 +67,60 @@ def test_selection_migration_materializes_legacy_order_and_is_idempotent(tmp_pat
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("protected,expected", [(None, 20), (16, 16)])
-def test_protected_rating_is_separate_from_planner_grid_limit(tmp_path, protected, expected):
+def _point(**extra):
+    return {
+        "id": "main",
+        "phase_sensors": {"l1": "sensor.a", "l2": "sensor.b", "l3": "sensor.c"},
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    "point,expected",
+    [({"position": "grid"}, 20), ({"position": "unspecified", "rating_a": 16}, 16)],
+)
+def test_point_rating_is_separate_from_planner_grid_limit(tmp_path, point, expected):
     from planner.solver.adapter import resolve_max_phase_import_kw
 
     config = legacy_config()
-    config["load_balancing"]["protected_fuse_a"] = protected
+    config["load_balancing"]["protection_points"] = [_point(**point)]
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
-    assert load_executor_config(str(path)).load_balancing.main_fuse_a == expected
-    assert effective_load_balancing_selection(config)["protected_fuse_a"] == expected
+    assert load_executor_config(str(path)).load_balancing.protection_points[0].rating_a == expected
     assert resolve_max_phase_import_kw(config) == pytest.approx(20 * 230 / 1000)
     assert config["system"]["grid"]["main_fuse_a"] == 20
 
 
 @pytest.mark.parametrize("rating", [0, 126, -1, True, "16", 16.5, float("inf")])
-def test_invalid_protected_rating_is_rejected(rating):
-    from backend.api.routers.config import _validate_graceful_degradation_ranges
+def test_invalid_point_rating_is_rejected(rating):
+    from executor.config import validate_protection_points
 
-    issues = _validate_graceful_degradation_ranges({"protected_fuse_a": rating})
-    assert any("protected_fuse_a" in issue["message"] for issue in issues)
+    errors = validate_protection_points([_point(rating_a=rating)], 20)
+    assert any("protection_points[main].rating_a" in error for error in errors)
 
 
 def test_remove_and_readd_does_not_resurrect_device_limits_or_pending_grants():
     from datetime import datetime
 
-    from executor.config import GiveWayOrderEntry, LoadBalancingConfig
+    from executor.config import GiveWayOrderEntry
     from executor.load_balancer import LoadBalancer
 
     now = datetime(2026, 10, 21)
     entries = [GiveWayOrderEntry("charger", "car"), GiveWayOrderEntry("battery", "battery")]
-    lb = LoadBalancer(
-        LoadBalancingConfig(main_fuse_a=20, auto_include_devices=False, give_way_order=entries)
-    )
+    lb = LoadBalancer(lb_config(main_fuse_a=20, auto_include_devices=False, give_way_order=entries))
     lb._ev_paused_at["car"] = now
     lb._battery_paused_at = now
     lb._ledger.grant("charger:car", {1: 5}, 5, 0, now)
     lb._ledger.grant("battery", {1: 5}, 5, 0, now)
-    lb._awaiting[1] = now
+    lb.points[0].awaiting[1] = now
     lb._fuse_model.relief_needed(1, 100, now, False)
     heat = lb._fuse_model.heat(1)
-    lb.configure(LoadBalancingConfig(main_fuse_a=20, auto_include_devices=False), 15)
-    lb.configure(
-        LoadBalancingConfig(main_fuse_a=20, auto_include_devices=False, give_way_order=entries), 15
-    )
+    lb.configure(lb_config(main_fuse_a=20, auto_include_devices=False), 15)
+    lb.configure(lb_config(main_fuse_a=20, auto_include_devices=False, give_way_order=entries), 15)
     assert lb._ev_paused_at == {}
     assert lb._battery_paused_at is None
     assert lb._ledger.pending_a(1) == 0
-    assert lb._awaiting == {}
+    assert lb.points[0].awaiting == {}
     assert lb._fuse_model.heat(1) == heat
 
 
@@ -128,3 +135,62 @@ def test_enabled_empty_selection_is_valid_without_configured_devices():
     }
     issues = _validate_config_for_save(config)
     assert not any("loads is empty" in issue["message"] for issue in issues)
+
+
+def wizard_config():
+    """The shape the setup wizard's Fuse protection step saves (charger, binary charger, heater, battery)."""
+    return {
+        "system": {"has_battery": True, "grid": {"main_fuse_a": 25}},
+        "ev_chargers": [
+            {"id": "tesla", "type": "current", "enabled": True},
+            {"id": "old", "type": "binary", "enabled": True, "phases": [2]},
+        ],
+        "water_heaters": [{"id": "tank", "enabled": True}],
+        "input_sensors": {},
+        "executor": {"interval_seconds": 5},
+        "load_balancing": {
+            "enabled": True,
+            "auto_include_devices": False,
+            "protection_points": [
+                {
+                    "id": "main",
+                    "name": "Grid",
+                    "position": "grid",
+                    "phase_sensors": {f"l{p}": f"sensor.phase_{p}" for p in (1, 2, 3)},
+                }
+            ],
+            "give_way_order": [
+                {"kind": "battery", "id": "battery"},
+                {"kind": "shed", "id": "tank"},
+                {"kind": "shed", "id": "old"},
+                {"kind": "charger", "id": "tesla"},
+            ],
+            "loads": [
+                {"device_type": "water_heater", "device_id": "tank", "phases": []},
+                {"device_type": "ev_charger", "device_id": "old", "phases": [2]},
+            ],
+        },
+    }
+
+
+def test_wizard_give_way_order_passes_save_validation_and_survives_load(tmp_path):
+    from backend.api.routers.config import _validate_config_for_save
+    from executor.config import heal_give_way_order
+
+    config = wizard_config()
+    issues = _validate_config_for_save(config)
+    assert [i for i in issues if "give_way_order" in i["message"] or "loads" in i["message"]] == []
+    assert [
+        i for i in issues if i["severity"] == "error" and "load_balancing" in i["message"]
+    ] == []
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    loaded = load_executor_config(str(path)).load_balancing
+    heal_give_way_order(loaded, ["tesla"], battery_available=True)
+    assert [(e.kind, e.id) for e in loaded.give_way_order] == [
+        ("battery", "battery"),
+        ("shed", "tank"),
+        ("shed", "old"),
+        ("charger", "tesla"),
+    ]

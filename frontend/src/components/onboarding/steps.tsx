@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- this module owns the onboarding step registry and its components. */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ComponentType } from 'react'
 import type {
     EntityCandidate,
@@ -15,20 +15,40 @@ import { ProfileStatusBadge } from '../ProfileStatusBadge'
 import Select from '../ui/Select'
 import Switch from '../ui/Switch'
 import { EntityField } from './EntityField'
+import type { ProtectionPoint } from '../../lib/api'
+import {
+    MAX_PROTECTION_POINTS,
+    PHASE_KEYS,
+    asPoints,
+    carriesDevice,
+    configuredCarryDevices,
+    giveWayNames,
+    giveWayPlan,
+    gridPointIndex,
+    newExtraPoint,
+    newGridPoint,
+    pointProblems,
+    slugify,
+    toggledNotCarried,
+    uniqueId,
+    type CarryDevice,
+} from '../../pages/settings/protectionPoints'
 import { priceUnitLabel } from '../../lib/currency'
 import {
     activeControlUnit,
     configDiff,
+    fuseStepProblems,
     getPath,
     hasFiniteNumber,
     isConfigured,
     isFeatureEnabled,
+    setPath,
     settingLabel,
     type WizardConfig,
 } from './helpers'
 
 export type StepId =
-    'connect' | 'system' | 'pricing' | 'inverter' | 'sensors' | 'solar' | 'battery' | 'water' | 'ev' | 'review'
+    'connect' | 'system' | 'pricing' | 'inverter' | 'sensors' | 'solar' | 'battery' | 'water' | 'ev' | 'fuse' | 'review'
 
 export type StepProps = {
     config: WizardConfig
@@ -1050,6 +1070,337 @@ function EvStep(props: StepProps) {
     )
 }
 
+const SIGN_OPTIONS = [
+    { label: 'Positive (export counts as 0 A)', value: 'import_positive' },
+    { label: 'Negative (export counts as 0 A)', value: 'import_negative' },
+]
+const EXTRA_POSITION_OPTIONS = [
+    { label: 'House / sub-panel', value: 'house' },
+    { label: 'Other / unspecified', value: 'unspecified' },
+]
+
+function FuseHeading({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+    return (
+        <div className="flex items-center justify-between border-t border-line pt-4">
+            <div className="text-sm font-semibold text-text">{children}</div>
+            {action}
+        </div>
+    )
+}
+
+function FuseSection({
+    props,
+    point,
+    isGrid,
+    index,
+    siblings,
+    devices,
+    mainFuseA,
+    voltage,
+    onChange,
+    onRemove,
+}: {
+    props: StepProps
+    point: ProtectionPoint
+    isGrid: boolean
+    index: number
+    siblings: ProtectionPoint[]
+    devices: CarryDevice[]
+    mainFuseA: number | null
+    voltage: number
+    onChange: (patch: Partial<ProtectionPoint>) => void
+    onRemove?: () => void
+}) {
+    const sensorPath = (phase: (typeof PHASE_KEYS)[number]) =>
+        `load_balancing.protection_points.${index}.phase_sensors.${phase}`
+    // The suggestion roles describe the first point's sensors only.
+    const suggest = (phase: (typeof PHASE_KEYS)[number]) =>
+        isGrid && index === 0 ? entityCandidate(props, sensorPath(phase)) : undefined
+    const problems = pointProblems(point, siblings, mainFuseA)
+    const migrated = isGrid && point.position !== 'grid'
+    const rating = migrated ? point.rating_a : mainFuseA
+    const heading = isGrid && !migrated ? 'Grid fuse' : point.name || point.id
+    const label = point.name || point.id
+    const rename = (name: string) => {
+        const others = siblings.filter((p) => p !== point).map((p) => p.id)
+        // The id follows the name only while it still matches the name-derived id.
+        const follows = point.id === slugify(point.name) || /^point(-\d+)?$/.test(point.id)
+        onChange({ name, ...(follows ? { id: uniqueId(name, others) } : {}) })
+    }
+    const currentValue = (phase: (typeof PHASE_KEYS)[number]) => point.phase_sensors?.[phase] ?? ''
+    return (
+        <section className="space-y-4" aria-label={`Fuse ${label}`} data-testid={`fuse-section-${point.id}`}>
+            <FuseHeading
+                action={
+                    onRemove && (
+                        <button type="button" className="btn btn-ghost px-2 py-1 text-xs" onClick={onRemove}>
+                            Remove
+                        </button>
+                    )
+                }
+            >
+                {heading}
+                {isGrid && ` · ${rating ? `${rating} A` : 'no rating'}`}
+                {isGrid && point.position === 'grid' && (
+                    <span className="ml-2 text-xs font-normal text-muted">rating from "My system"</span>
+                )}
+            </FuseHeading>
+            {isGrid && problems.rating && point.position === 'grid' && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-bad" role="status">
+                    <span>{problems.rating}</span>
+                    <button
+                        type="button"
+                        className="btn btn-ghost px-2 py-1 text-xs"
+                        onClick={() => props.onFix('system')}
+                    >
+                        Go to My system
+                    </button>
+                </div>
+            )}
+            {!isGrid && (
+                <>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block space-y-1.5">
+                            <span className="block text-sm font-semibold text-text">
+                                Name <span className="text-bad">*</span>
+                            </span>
+                            <input
+                                className="input w-full"
+                                type="text"
+                                value={point.name ?? ''}
+                                onChange={(event) => rename(event.target.value)}
+                            />
+                        </label>
+                        <label className="block space-y-1.5">
+                            <span className="block text-sm font-semibold text-text">
+                                Rating <span className="text-bad">*</span>
+                            </span>
+                            <span className="flex items-center gap-2">
+                                <input
+                                    className="input w-full"
+                                    type="number"
+                                    min={1}
+                                    max={125}
+                                    step={1}
+                                    value={point.rating_a ?? ''}
+                                    onChange={(event) =>
+                                        onChange({
+                                            rating_a: event.target.value === '' ? null : Number(event.target.value),
+                                        })
+                                    }
+                                />
+                                <span className="text-sm text-muted">A</span>
+                            </span>
+                        </label>
+                    </div>
+                    <label className="block space-y-1.5">
+                        <span className="block text-sm font-semibold text-text">Position</span>
+                        <Select
+                            value={point.position}
+                            onChange={(position) => onChange({ position: position as ProtectionPoint['position'] })}
+                            options={EXTRA_POSITION_OPTIONS}
+                            className="w-full"
+                        />
+                    </label>
+                </>
+            )}
+            {PHASE_KEYS.map((phase, phaseIndex) => (
+                <EntityField
+                    key={phase}
+                    label={
+                        <>
+                            <span style={{ color: `rgb(var(--color-phase-${phase}))` }}>L{phaseIndex + 1}</span> current
+                            sensor
+                        </>
+                    }
+                    value={currentValue(phase)}
+                    onChange={(entity) =>
+                        onChange({
+                            phase_sensors: {
+                                l1: currentValue('l1'),
+                                l2: currentValue('l2'),
+                                l3: currentValue('l3'),
+                                [phase]: entity,
+                            },
+                        })
+                    }
+                    entities={props.entities}
+                    candidate={suggest(phase)}
+                />
+            ))}
+            {isGrid ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block space-y-1.5">
+                        <span className="block text-sm font-semibold text-text">Import shows as</span>
+                        <Select
+                            value={point.phase_sign ?? 'import_positive'}
+                            onChange={(sign) => onChange({ phase_sign: sign as ProtectionPoint['phase_sign'] })}
+                            options={SIGN_OPTIONS}
+                            className="w-full"
+                        />
+                    </label>
+                    <label className="block space-y-1.5">
+                        <span className="block text-sm font-semibold text-text">Fuse type</span>
+                        <Select
+                            value={point.fuse_preset ?? 'typ_c'}
+                            onChange={(preset) => onChange({ fuse_preset: preset as ProtectionPoint['fuse_preset'] })}
+                            options={[
+                                { label: 'Type C (standard)', value: 'typ_c' },
+                                { label: 'Diazed gG', value: 'diazed_gg' },
+                                ...(point.fuse_preset === 'custom'
+                                    ? [{ label: 'Custom (edit in Settings)', value: 'custom' }]
+                                    : []),
+                            ]}
+                            className="w-full"
+                        />
+                    </label>
+                </div>
+            ) : (
+                <p className="text-xs text-muted">
+                    Power sensors (W/kW) are converted to amps with your grid voltage ({voltage} V).
+                </p>
+            )}
+            <div className="text-sm font-semibold text-text">Devices behind this fuse</div>
+            {devices.length === 0 ? (
+                <p className="text-xs text-muted">No controllable devices were set up in the earlier steps.</p>
+            ) : (
+                <div className="grid gap-2 sm:grid-cols-3">
+                    {devices.map((device) => (
+                        <label
+                            key={device.key}
+                            className="flex items-center gap-3 rounded-ds-md border border-line bg-surface p-3 text-sm text-text"
+                        >
+                            <span className="flex-1">{device.label}</span>
+                            <Switch
+                                checked={carriesDevice(point, device.key)}
+                                onCheckedChange={(carried) =>
+                                    onChange({ not_carried: toggledNotCarried(point, devices, device, carried) })
+                                }
+                            />
+                        </label>
+                    ))}
+                </div>
+            )}
+            {!isGrid && (problems.name || problems.rating || problems.position) && (
+                <p className="text-xs text-bad" role="status">
+                    {problems.name ?? problems.rating ?? problems.position}
+                </p>
+            )}
+        </section>
+    )
+}
+
+function FuseStep(props: StepProps) {
+    const enabled = getPath(props.config, 'load_balancing.enabled') === true
+    const points = asPoints(getPath(props.config, 'load_balancing.protection_points'))
+    const devices = configuredCarryDevices(props.config)
+    const rawFuse = getPath(props.config, 'system.grid.main_fuse_a')
+    const mainFuseA = hasFiniteNumber(rawFuse) ? Number(rawFuse) : null
+    const voltage = Number(getPath(props.config, 'system.grid.nominal_voltage_v') ?? 230) || 230
+    const gridIndex = gridPointIndex(points)
+    const grid = gridIndex >= 0 ? points[gridIndex] : newGridPoint(points)
+    // Without a saved grid fuse the first edit creates it (first in the list).
+    const all = gridIndex >= 0 ? points : [grid, ...points]
+    const commit = (next: ProtectionPoint[]) => props.update('load_balancing.protection_points', next)
+    const patchAt = (target: ProtectionPoint) => (patch: Partial<ProtectionPoint>) =>
+        commit(all.map((point) => (point === target ? { ...point, ...patch } : point)))
+    const problems = fuseStepProblems(props.config)
+    // Devices carried by a fuse that are not in the give-way order yet are appended (never reordered).
+    const plan = giveWayPlan(props.config, points)
+    const planJson = JSON.stringify(plan)
+    const savedJson = JSON.stringify({
+        order: getPath(props.config, 'load_balancing.give_way_order') ?? [],
+        loads: getPath(props.config, 'load_balancing.loads') ?? [],
+    })
+    const { update } = props
+    useEffect(() => {
+        if (!enabled || planJson === savedJson) return
+        const next = JSON.parse(planJson) as typeof plan
+        update('load_balancing.give_way_order', next.order)
+        update('load_balancing.loads', next.loads)
+    }, [enabled, planJson, savedJson, update])
+    const giveWay = giveWayNames(plan.order, props.config)
+    return (
+        <div className="space-y-4">
+            <p className="text-sm text-muted">
+                Darkstar can watch the current on each phase and turn down your EV, water heater or battery charging
+                before a fuse blows. You need a current or power sensor on each phase of every fuse you want to protect.
+            </p>
+            <ToggleField
+                config={props.config}
+                update={props.update}
+                path="load_balancing.enabled"
+                label="Protect my fuses (load balancing)"
+            />
+            {!enabled && (
+                <p className="text-sm text-muted">
+                    Without it Darkstar still keeps the plan under the main fuse and max grid import but can't react to
+                    live house load.
+                </p>
+            )}
+            {enabled && (
+                <>
+                    <FuseSection
+                        props={props}
+                        point={grid}
+                        isGrid
+                        index={all.indexOf(grid)}
+                        siblings={all}
+                        devices={devices}
+                        mainFuseA={mainFuseA}
+                        voltage={voltage}
+                        onChange={patchAt(grid)}
+                    />
+                    {all.map((point, index) =>
+                        point === grid ? null : (
+                            <FuseSection
+                                key={point.id}
+                                props={props}
+                                point={point}
+                                isGrid={false}
+                                index={index}
+                                siblings={all}
+                                devices={devices}
+                                mainFuseA={mainFuseA}
+                                voltage={voltage}
+                                onChange={patchAt(point)}
+                                onRemove={() => commit(all.filter((p) => p !== point))}
+                            />
+                        ),
+                    )}
+                    <button
+                        type="button"
+                        className="btn btn-ghost w-full"
+                        disabled={all.length >= MAX_PROTECTION_POINTS}
+                        onClick={() => commit([...all, newExtraPoint(all, devices)])}
+                    >
+                        + Add another fuse (up to {MAX_PROTECTION_POINTS})
+                    </button>
+                    <p className="text-xs text-muted">
+                        L1, L2 and L3 must be the same physical phases on every fuse. Safety margin and ramp-up are in
+                        Settings → Load Balancing.
+                    </p>
+                    <p className="text-sm text-muted" data-testid="give-way-line">
+                        {giveWay.length > 0
+                            ? `Turned down first → last: ${giveWay.join(', ')}`
+                            : 'No device is behind a fuse, so nothing is turned down.'}
+                        {' · '}reorder in Settings → Load Balancing
+                    </p>
+                    {problems.length > 0 && (
+                        <div className="banner banner-warning" role="status">
+                            <ul className="list-disc space-y-0.5 pl-4">
+                                {problems.map((problem) => (
+                                    <li key={problem}>{problem}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+                </>
+            )}
+        </div>
+    )
+}
+
 function ReviewStep(props: StepProps) {
     const diffs = configDiff(props.initialConfig, props.config)
     const existingLiveMode = getPath(props.config, 'executor.shadow_mode') === false
@@ -1069,6 +1420,7 @@ function ReviewStep(props: StepProps) {
         if (path.startsWith('battery')) return 'battery'
         if (path.startsWith('water_heaters')) return 'water'
         if (path.startsWith('ev_chargers')) return 'ev'
+        if (path.startsWith('load_balancing')) return 'fuse'
         if (path.includes('solar')) return 'solar'
         if (path.startsWith('system.inverter_profile') || path.startsWith('executor.inverter')) return 'inverter'
         return 'system'
@@ -1388,6 +1740,29 @@ export const steps: StepDefinition[] = [
                           : 0,
                   ) > 0
                 : Number(getPath(config, 'ev_chargers.0.rated_power_kw')) > 0),
+    },
+    {
+        id: 'fuse',
+        title: 'Fuse protection',
+        appliesWhen: () => true,
+        component: FuseStep,
+        buildPatch: (config) => {
+            const enabled = getPath(config, 'load_balancing.enabled') === true
+            const plan = giveWayPlan(config, asPoints(getPath(config, 'load_balancing.protection_points')))
+            const withOrder = enabled
+                ? setPath(
+                      setPath(config, 'load_balancing.give_way_order', plan.order),
+                      'load_balancing.loads',
+                      plan.loads,
+                  )
+                : config
+            return patchFor(withOrder, [
+                'load_balancing.enabled',
+                'load_balancing.protection_points',
+                ...(enabled ? ['load_balancing.give_way_order', 'load_balancing.loads'] : []),
+            ])
+        },
+        isComplete: (config) => fuseStepProblems(config).length === 0,
     },
     {
         id: 'review',

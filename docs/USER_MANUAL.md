@@ -98,6 +98,12 @@ On the **Executor** page, use the **Shadow Mode** toggle.
 ### Installation Statistics
 Darkstar sends one small anonymous heartbeat per day to `telemetry.wxl.se`. It contains a random installation ID, the Darkstar version, release channel, installation type, CPU architecture, inverter profile and executor mode (shadow, live or unknown). Energy data, location, entity names, credentials and detailed configuration are never sent, and the receiver does not keep IP addresses. Reporting is on by default. Turn it off at any time in **Settings -> System -> Installation statistics** (switch **Report installation statistics** off), or set `installation_stats.enabled: false` in `config.yaml`. In the setup wizard it can also be switched off on the last step.
 
+### Setup Wizard and Readiness Checks
+The setup wizard opens on a fresh install and can be reopened from Settings. It walks through Connect, My system, Location & pricing, Inverter, Core sensors, Solar, Battery, Water heater, EV, **Fuse protection** and Review & readiness (steps for features you do not have are skipped).
+
+*   **Fuse protection** (before the review): switch on **Protect my fuses (load balancing)** and pick the L1, L2 and L3 current or power sensor of your grid fuse (its rating comes from **My system**), then choose the import sign and fuse type and tick which of your EV chargers, water heaters and battery grid charging run behind it. **Add another fuse** (up to 4, for example the house fuse behind the battery inverter) with its own name, rating and sensors; L1, L2 and L3 must be the same physical phases on every fuse. With the switch off Darkstar still keeps the plan under the main fuse and the maximum grid import, but cannot react to live house load. Margin, ramp-up and give-way order stay in **Settings > Load Balancing**. It writes the same protection points as that tab.
+*   **Readiness checks**: the last step checks each phase sensor of every fuse by fuse name (for example "House L2"): it must exist, report A, W or kW (pick W or kW yourself if Home Assistant gives no unit) and have updated within `load_balancing.sensor_stale_after_s` (30 s by default). A missing or unreadable sensor fails the check, a stale one warns. When load balancing is off the check is skipped.
+
 ---
 
 ## 🔋 4. Smart EV Charging Strategy
@@ -137,10 +143,20 @@ When load balancing is enabled, increases (EV current, battery grid charging, re
 *   `max_step_interval_s` (default 30): an EV charger or the battery takes its next increase once the previous step has shown up in the measurement, or after this many seconds at the latest. Reductions are never delayed.
 *   `write_deadband_percent` (default 2): battery charge changes smaller than this (and never smaller than one inverter step) are not written. Overload cuts always are.
 *   `pending_timeout_s` (default 60): how long a granted increase counts against the free room if it is never measured.
-*   `phase_sign` (`import_positive` or `import_negative`): which sign of your phase sensors means import. The other sign (export) counts as 0 A.
+*   `phase_sign` is now set per protection point (see below): which sign of that point's phase sensors means import. The other sign (export) counts as 0 A.
 *   Per load in `loads[]`: `min_on_s` / `min_off_s` (default 300) keep a water heater or switch from toggling too often (an overload shed is always immediate), and custom loads accept `power_kw` and `power_sensor` so Darkstar knows how much room a shed load needs before it is restored. Without either, a custom load is only restored when its whole phase is free.
 
 The balancer no longer asks the planner for an early replan when it is throttling (the old `replan_after_throttled_s` setting was removed and is dropped from your config automatically).
+
+### Load balancer: protection points (grid and house fuse)
+A protection point is a place where phase current is measured against a rating, with its own fuse curve and its own heat. You can have up to 4, edited in **Settings > Load Balancing** (`load_balancing.protection_points`). Typical setup: a **Grid** point (grid phase sensors, rated by `system.grid.main_fuse_a`, e.g. your grid subscription) and a **House** point (inverter load phase sensors, rated by your house main fuse).
+
+*   **Position**: `grid` (its rating is `system.grid.main_fuse_a`), `house` (own rating; the planner reads it as the house limit) or `unspecified`. Position does not decide relief, the Carries list does. At most one grid and one house point.
+*   **Carries**: each point lists which devices pass through it (each EV charger, water heater, custom load, and battery grid charging). A device is only cut for a point that carries it, and every increase must fit all points that carry it. Battery grid charging is unticked by default on a house point, because it does not pass the house fuse.
+*   **Same phases everywhere**: L1/L2/L3 must mean the same physical phase on every point.
+*   **Planner**: the per-phase grid limit stays `main_fuse_a`; with load balancing enabled, a house point's rating also limits phase-limited devices (single-/two-phase EV chargers and water heaters).
+*   **Upgrade**: your existing single fuse setup becomes point `main` (position `unspecified`) automatically, with the same behaviour as before. Set the position and add a second point yourself if you have both a grid and a house fuse.
+*   **Status and history**: the Executor page and the Dashboard load balancing card show heat per point. The Executor page shows per point a history chart (phase current, heat and relief for the last 1, 6 or 24 hours) and a lane per controlled device showing what the balancer did to it (EV setpoint against plan, shed loads, battery cap). The history is kept for `executor.protection_history_retention_days` (default 14 days).
 
 ### Dashboard Indicators
 *   **Gold Bars**: EV charging power is shown on the Dashboard and Horizon chart.

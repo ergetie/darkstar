@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from executor.actions import ActionDispatcher, HAClient
-from executor.config import ExecutorConfig, LoadBalancingConfig
+from executor.config import ExecutorConfig
 from executor.controller import ControllerDecision
 from executor.profiles import load_profile
+from tests.executor.lb_config import lb_config
 
 
 def make_dispatcher(*, enabled: bool = True, previous: str = "100") -> ActionDispatcher:
@@ -20,9 +21,7 @@ def make_dispatcher(*, enabled: bool = True, previous: str = "100") -> ActionDis
     ha.set_select_option = AsyncMock(return_value=True)
     ha.set_switch = AsyncMock(return_value=True)
     config = ExecutorConfig(
-        load_balancing=LoadBalancingConfig(
-            enabled=enabled, main_fuse_a=20, write_deadband_percent=2.0
-        )
+        load_balancing=lb_config(enabled=enabled, main_fuse_a=20, write_deadband_percent=2.0)
     )
     return ActionDispatcher(ha, config, shadow_mode=False, profile=load_profile("deye"))
 

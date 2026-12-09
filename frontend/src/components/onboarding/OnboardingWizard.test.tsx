@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => {
@@ -504,6 +504,204 @@ describe('OnboardingWizard', () => {
         await waitFor(() =>
             expect(api.saveOnboarding).toHaveBeenLastCalledWith(expect.objectContaining({ current_step: 'sensors' })),
         )
+    })
+
+    describe('Fuse protection step', () => {
+        const gridSensors = { l1: 'sensor.g1', l2: 'sensor.g2', l3: 'sensor.g3' }
+        const fuseConfig = (loadBalancing: Record<string, unknown>) => ({
+            ...baseConfig(),
+            system: {
+                ...baseConfig().system,
+                has_solar: true,
+                has_water_heater: true,
+                has_ev_charger: true,
+                has_battery: true,
+            },
+            water_heaters: [{ id: 'main_tank', name: 'Main tank', enabled: true }],
+            ev_chargers: [{ id: 'tesla', name: 'Tesla', enabled: true, type: 'current' }],
+            load_balancing: loadBalancing,
+        })
+        const entities = ['g1', 'g2', 'g3', 'h1', 'h2', 'h3'].map((id) => ({
+            entity_id: `sensor.${id}`,
+            friendly_name: id.toUpperCase(),
+            domain: 'sensor',
+            state: '5',
+            unit_of_measurement: 'A',
+        }))
+
+        it('comes between EV and Review and counts as step 10 of 11', async () => {
+            setup('fuse', { config: fuseConfig({ enabled: false }) })
+            expect(await screen.findByRole('heading', { name: 'Fuse protection' })).toBeInTheDocument()
+            expect(screen.getByText('Step 10 of 11')).toBeInTheDocument()
+        })
+
+        it('with the toggle off shows one consequence line, no sections, and saves enabled false', async () => {
+            setup('fuse', { config: fuseConfig({ enabled: false }) })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            expect(screen.getByText(/Without it Darkstar still keeps the plan under the main fuse/)).toBeInTheDocument()
+            expect(screen.queryByText(/Grid fuse/)).not.toBeInTheDocument()
+
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalledWith({ load_balancing: { enabled: false } }))
+        })
+
+        it('turning it on shows the grid fuse with the rating from My system and blocks Next until sensors are set', async () => {
+            setup('fuse', { config: fuseConfig({ enabled: false }) })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            fireEvent.click(
+                screen.getByText('Protect my fuses (load balancing)').closest('label')!.querySelector('.toggle')!,
+            )
+
+            expect(await screen.findByText(/Grid fuse · 25 A/)).toBeInTheDocument()
+            expect(screen.getByText(/rating from "My system"/)).toBeInTheDocument()
+            expect(screen.getByText('Grid fuse: select the L1, L2 and L3 sensors.')).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+            expect(screen.getByText('Tesla (EV)')).toBeInTheDocument()
+            expect(screen.getByText('Main tank (water)')).toBeInTheDocument()
+            expect(screen.getByText('Battery grid charging')).toBeInTheDocument()
+        })
+
+        it('adopts the migrated main point without changing its position or rating', async () => {
+            setup('fuse', {
+                discoveryEntities: entities,
+                config: fuseConfig({
+                    enabled: true,
+                    protection_points: [
+                        {
+                            id: 'main',
+                            name: 'Protected fuse',
+                            position: 'unspecified',
+                            rating_a: 20,
+                            phase_sensors: gridSensors,
+                        },
+                    ],
+                }),
+            })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            expect(screen.getByText(/Protected fuse · 20 A/)).toBeInTheDocument()
+            expect(screen.queryByText(/rating from "My system"/)).not.toBeInTheDocument()
+
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalled())
+            const saved = api.configSave.mock.calls[0][0].load_balancing.protection_points
+            expect(saved).toHaveLength(1)
+            expect(saved[0]).toMatchObject({ id: 'main', position: 'unspecified', rating_a: 20 })
+        })
+
+        it('adds a house fuse, writes not_carried for unticked devices, and removes it again', async () => {
+            setup('fuse', {
+                discoveryEntities: entities,
+                config: fuseConfig({
+                    enabled: true,
+                    protection_points: [
+                        { id: 'main', name: 'Grid', position: 'grid', rating_a: null, phase_sensors: gridSensors },
+                    ],
+                }),
+            })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            fireEvent.click(screen.getByRole('button', { name: /Add another fuse \(up to 4\)/ }))
+
+            const house = await screen.findByTestId('fuse-section-house-fuse')
+            expect(house).toBeInTheDocument()
+            // a new house fuse does not carry the battery; untick the water heater as well
+            const toggle = (label: string) =>
+                within(house).getByText(label).closest('label')!.querySelector('.toggle') as HTMLElement
+            expect(toggle('Battery grid charging')).not.toHaveClass('active')
+            expect(toggle('Main tank (water)')).toHaveClass('active')
+            expect(screen.getByText(/L1, L2 and L3 must be the same physical phases on every fuse/)).toBeInTheDocument()
+            expect(
+                screen.getByText(/Power sensors \(W\/kW\) are converted to amps with your grid voltage \(230 V\)/),
+            ).toBeInTheDocument()
+            fireEvent.click(toggle('Main tank (water)'))
+            expect(toggle('Main tank (water)')).not.toHaveClass('active')
+            expect(toggle('Tesla (EV)')).toHaveClass('active')
+
+            fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+            await waitFor(() => expect(screen.queryByTestId('fuse-section-house-fuse')).not.toBeInTheDocument())
+        })
+
+        it('appends carried devices to the give-way order, shows it and saves it with the step', async () => {
+            setup('fuse', {
+                discoveryEntities: entities,
+                config: fuseConfig({
+                    enabled: true,
+                    give_way_order: [{ kind: 'shed', id: 'main_tank' }],
+                    loads: [{ device_type: 'water_heater', device_id: 'main_tank', phases: [] }],
+                    protection_points: [
+                        { id: 'main', name: 'Grid', position: 'grid', rating_a: null, phase_sensors: gridSensors },
+                    ],
+                }),
+            })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            const line = await screen.findByTestId('give-way-line')
+            expect(line).toHaveTextContent('Turned down first → last: Main tank, Battery, Tesla')
+            expect(line).toHaveTextContent('reorder in Settings → Load Balancing')
+
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalled())
+            const saved = api.configSave.mock.calls[0][0].load_balancing
+            expect(saved.give_way_order).toEqual([
+                { kind: 'shed', id: 'main_tank' },
+                { kind: 'battery', id: 'battery' },
+                { kind: 'charger', id: 'tesla' },
+            ])
+            expect(saved.loads).toEqual([{ device_type: 'water_heater', device_id: 'main_tank', phases: [] }])
+        })
+
+        it('leaves the give-way order alone and hides the line while load balancing is off', async () => {
+            setup('fuse', { config: fuseConfig({ enabled: false }) })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            expect(screen.queryByTestId('give-way-line')).not.toBeInTheDocument()
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalledWith({ load_balancing: { enabled: false } }))
+        })
+
+        it('is required for an additional fuse to have sensors and a rating, naming the fuse', async () => {
+            setup('fuse', {
+                config: fuseConfig({
+                    enabled: true,
+                    protection_points: [
+                        { id: 'main', name: 'Grid', position: 'grid', rating_a: null, phase_sensors: gridSensors },
+                        {
+                            id: 'house',
+                            name: 'House fuse',
+                            position: 'house',
+                            rating_a: null,
+                            phase_sensors: { l1: 'sensor.h1', l2: '', l3: '' },
+                        },
+                    ],
+                }),
+            })
+            await screen.findByRole('heading', { name: 'Fuse protection' })
+            expect(screen.getByText('House fuse: select the L2, L3 sensor.')).toBeInTheDocument()
+            expect(screen.getByText(/House fuse: Rating must be a whole number/)).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+        })
+
+        it('requests suggestions for the grid phase sensors and routes a fuse check to this step', async () => {
+            setup('review', {
+                readiness: {
+                    ready: false,
+                    checks: [
+                        {
+                            id: 'lb_point_house_l2',
+                            group: 'load_balancing',
+                            status: 'fail',
+                            message: 'House L2: no sensor selected.',
+                            fix_hint: 'Choose the L2 current (A) or power (W/kW) sensor of House.',
+                            settings_path: 'load_balancing.protection_points.1.phase_sensors.l2',
+                        },
+                    ],
+                },
+            })
+            expect(await screen.findByText('House L2: no sensor selected.')).toBeInTheDocument()
+            await waitFor(() => expect(api.suggestions).toHaveBeenCalled())
+            const roles = api.suggestions.mock.calls.flatMap((call: unknown[]) => call.flat().map(String))
+            expect(roles.join(',')).toMatch(/grid_phase_l1,grid_phase_l2,grid_phase_l3/)
+
+            fireEvent.click(screen.getByRole('button', { name: 'Fix' }))
+            expect(await screen.findByRole('heading', { name: 'Fuse protection' })).toBeInTheDocument()
+        })
     })
 
     it('shows one readiness loading state, then displays returned status totals', async () => {

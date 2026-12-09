@@ -304,11 +304,11 @@ grid:
   import_limit_kw: 11.0                # Soft limit for effekttariff (breached with high penalty)
 
 # Load Balancing (real-time per-phase main fuse protection)
-# Requires system.grid.main_fuse_a and input_sensors.grid_current_l1/l2/l3 to be set,
-# plus at least one entry in loads[] or one ev_chargers[] entry with type: current.
-# Each grid_current_l* sensor may report current (A) or power (W/kW) — auto-detected
+# Requires at least one protection point (protection_points below) and at least one entry in
+# loads[] or one ev_chargers[] entry with type: current.
+# Each phase sensor of a point may report current (A) or power (W/kW) — auto-detected
 # from the entity's unit, no toggle needed; power-mode phases are converted to current
-# via the matching grid_voltage_l* entity if configured, else system.grid.nominal_voltage_v.
+# via the matching input_sensors.grid_voltage_l* entity if configured, else system.grid.nominal_voltage_v.
 # Give-way ordering is one flat list (give_way_order below) mixing dynamically-throttled
 # chargers and on/off shed loads — the top entry gives way first. EV chargers with
 # ev_chargers[].type=current appear in that list automatically (no loads[] entry needed,
@@ -324,18 +324,22 @@ grid:
 # protection; Darkstar's balancer keeps day-to-day charging fast without needing it,
 # it does not replace it.
 load_balancing:
-  protected_fuse_a: null             # Optional protected-feed rating (1-125 A); null uses system.grid.main_fuse_a. Does not change planner grid limits.
+  # Protection points (at most 4): each is a place where phase current is measured against a
+  # rating, with its own curve and heat. L1/L2/L3 must be the same physical phase on every point.
+  # Edit them in Settings > Load Balancing. Fields per point:
+  #   id (unique slug), name, position (grid | house | unspecified; at most one grid and one house),
+  #   rating_a (1-125 A per phase; a grid point uses system.grid.main_fuse_a instead),
+  #   phase_sensors {l1, l2, l3} (current or power entities), phase_sign (import_positive | import_negative),
+  #   fuse_preset (typ_c | diazed_gg | custom; graph-derived curves, +/-30%),
+  #   fuse_safety_percent (action threshold 50-100% heat; unset: Typ C 80, Diazed gG 65, Custom 80),
+  #   fuse_custom_points (custom only: two {overload_percent 101-1000, time_s 0.5-86400}, higher overload shorter time),
+  #   not_carried (device keys charger:<id>, shed:<id>, battery that do not pass this point; absent = all
+  #   carried, except the battery on a house point). Which devices are cut for a point is decided only by this list.
+  protection_points: []
   enabled: false                       # Master switch — feature is opt-in and a no-op until true
   resume_delay_s: 120                  # Seconds a recovered phase must stay healthy before a shed load is restored or paused solar-surplus charging resumes, and how long a stale phase sensor holds a charger at its minimum current before pausing it (anti-flap). Balancer-paused chargers use resume_confirm_s instead.
   resume_confirm_s: 10                 # A charger paused by the balancer resumes once its phases have had room for the minimum current (within target_margin_percent) for this long (5-300 s). Grows automatically (to 30 s, then 120 s) if it keeps pausing again soon after resuming; resets after 10 min of stable charging.
-  target_margin_percent: 85            # Aim to keep each phase at or below this % of main_fuse_a: increases, shed-load restore and the return to 3-phase use the ~ramp_up_window_s average against it; a paused charger resumes when the live reading fits within it (50-100). Never reduces by itself — fuse heat triggers reductions down to this target. Replaces resume_margin_percent.
-  fuse_preset: typ_c                  # typ_c | diazed_gg | custom; graph-derived curves (+/-30%)
-  fuse_safety_percent: null            # Action threshold (50-100% heat); unset: Typ C 80, Diazed gG 65, Custom 80
-  fuse_custom_points:                  # Custom only: higher overload must have strictly shorter time
-    - overload_percent: 130            # 101-1000% of main_fuse_a
-      time_s: 1200                     # 0.5-86400 seconds
-    - overload_percent: 300
-      time_s: 4
+  target_margin_percent: 85            # Aim to keep each phase at or below this % of the point's rating: increases, shed-load restore and the return to 3-phase use the ~ramp_up_window_s average against it; a paused charger resumes when the live reading fits within it (50-100). Never reduces by itself — fuse heat triggers reductions down to this target. Replaces resume_margin_percent.
   ramp_up_window_s: 60                 # Rolling-average window (s) for increases/shed-load restore/return to 3-phase (paused chargers resume on the live reading, see resume_confirm_s); averaging only, not a hold-off; increases also wait while the fuse is being relieved or heat is rising (10-600)
   increase_step_a: 1                   # Max ampere increase per tick when ramping EV charging back up
   sensor_stale_after_s: 30             # Treat phase current sensors as stale after this many seconds without an update
@@ -343,7 +347,6 @@ load_balancing:
   max_step_interval_s: 30              # Anti-wear: an EV charger or the battery takes its next increase step once the previous step has shown up in the measurement, or after this many seconds at the latest (5-300). Reductions are never delayed.
   write_deadband_percent: 2            # Anti-wear: battery charge changes smaller than this % (never less than one inverter step) are not written; overload cuts always are (0-20)
   pending_timeout_s: 60                # A granted increase counts against the free room until it is measured or this long, so a lagging average cannot hide it (10-600)
-  phase_sign: import_positive          # Sign of the grid phase readings meaning import: import_positive or import_negative. The other sign (export) counts as 0 A.
   loads: []                            # On/off shed load definitions (ordering lives in give_way_order), e.g.:
     # - device_type: water_heater          # water_heater | custom_entity | ev_charger (type: binary only — type: current chargers are never listed here, select them in give_way_order instead)
     #   device_id: main_tank                # matches an id in water_heaters[]/ev_chargers[], or a free-form label for custom_entity
@@ -399,9 +402,6 @@ input_sensors:
   grid_power: ""         # Current grid power (+ import, - export) (Used if meter_type=net)
   grid_import_power: ""    # Current grid import power (W/kW) (Used if meter_type=dual)
   grid_export_power: ""    # Current grid export power (W/kW) (Used if meter_type=dual)
-  grid_current_l1: ""       # Per-phase grid current OR power, phase L1 (A or W/kW, auto-detected) — required for load_balancing
-  grid_current_l2: ""       # Per-phase grid current OR power, phase L2 (A or W/kW, auto-detected) — required for load_balancing
-  grid_current_l3: ""       # Per-phase grid current OR power, phase L3 (A or W/kW, auto-detected) — required for load_balancing
   # grid_voltage_l1: ""     # Optional per-phase grid voltage, phase L1 (V) — only used when the L1 sensor above resolves to power-mode; falls back to system.grid.nominal_voltage_v if unset
   # grid_voltage_l2: ""     # Optional per-phase grid voltage, phase L2 (V) — see grid_voltage_l1
   # grid_voltage_l3: ""     # Optional per-phase grid voltage, phase L3 (V) — see grid_voltage_l1
@@ -420,6 +420,7 @@ executor:
   interval_seconds: 60                           # How often to run (default: 1 minute)
   pause_reminder_minutes: 30                     # Notify if paused longer than this
   history_retention_days: 30                     # Keep the execution log for N days (at least 7; pruned daily in the background)
+  protection_history_retention_days: 14          # Keep the per-minute protection point current and heat history for N days (at least 1; pruned daily in the background)
   max_schedule_age_hours: 2                      # Reject stale schedules older than this (hold + alert)
   soc_deviation_replan_percent: 10               # Replan when battery SoC differs from the plan by more than this many points for 5 minutes (0 disables, 0-50)
   # HTTP Timeout: All Home Assistant API calls use a 5-second timeout with automatic

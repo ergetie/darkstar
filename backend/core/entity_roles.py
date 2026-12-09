@@ -83,10 +83,21 @@ ROLE_RULES.update(
         },
     }
 )
+# Phase current or power sensors of the grid protection point (the wizard's Fuse protection
+# step); a current sensor is the better choice, power is converted to amps.
+for _phase in (1, 2, 3):
+    _phase_regex = rf"grid.*(l{_phase}|phase[_ ]?{_phase})|(l{_phase}|phase[_ ]?{_phase}).*grid"
+    ROLE_RULES[f"grid_phase_l{_phase}"] = {
+        "domain": ["sensor"],
+        "device_class": ["current", "power"],
+        "unit": ["A", *POWER_UNITS],
+        "entity_id_regex": _phase_regex,
+        "name_regex": _phase_regex,
+    }
 ROLE_PATHS = {
     role: f"input_sensors.{role}"
     for role in ROLE_RULES
-    if not role.startswith(("ev_", "water_heater_"))
+    if not role.startswith(("ev_", "water_heater_", "grid_phase_"))
 }
 ROLE_PATHS.update(
     {
@@ -97,5 +108,9 @@ ROLE_PATHS.update(
         "ev_soc": "ev_chargers.0.soc_sensor",
         "ev_plug": "ev_chargers.0.plug_sensor",
         "ev_power": "ev_chargers.0.sensor",
+        **{
+            f"grid_phase_l{phase}": f"load_balancing.protection_points.0.phase_sensors.l{phase}"
+            for phase in (1, 2, 3)
+        },
     }
 )

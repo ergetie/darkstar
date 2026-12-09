@@ -4,6 +4,7 @@ import { applicableSteps, steps } from './steps'
 import {
     activeControlUnit,
     configDiff,
+    fuseStepProblems,
     hasFiniteNumber,
     prefillHighConfidence,
     setPath,
@@ -52,6 +53,63 @@ describe('onboarding step rules', () => {
         expect(baseline).not.toContain('water')
         expect(baseline).not.toContain('ev')
         expect(withFeatures).toEqual(expect.arrayContaining(['solar', 'battery', 'water', 'ev']))
+    })
+
+    it('places the always-applicable Fuse protection step between EV and review', () => {
+        const ids = applicableSteps(
+            config({ system: { has_solar: true, has_battery: true, has_water_heater: true, has_ev_charger: true } }),
+        ).map((step) => step.id)
+        expect(ids.slice(-3)).toEqual(['ev', 'fuse', 'review'])
+        expect(ids).toHaveLength(11)
+        expect(applicableSteps(config()).map((step) => step.id)).toContain('fuse')
+    })
+
+    it('completes the fuse step per its problems and saves the load balancing keys', () => {
+        const fuse = steps.find((step) => step.id === 'fuse')!
+        const sensors = { l1: 'sensor.a', l2: 'sensor.b', l3: 'sensor.c' }
+        const grid = { id: 'main', name: 'Grid', position: 'grid', rating_a: null, phase_sensors: sensors }
+        const base = config({ system: { grid: { main_fuse_a: 25 } } })
+
+        expect(fuse.isComplete(setPath(base, 'load_balancing.enabled', false), [])).toBe(true)
+        const on = setPath(base, 'load_balancing.enabled', true)
+        expect(fuseStepProblems(on)).toEqual(['Grid fuse: select the L1, L2 and L3 sensors.'])
+        expect(fuse.isComplete(on, [])).toBe(false)
+
+        const complete = setPath(on, 'load_balancing.protection_points', [grid])
+        expect(fuse.isComplete(complete, [])).toBe(true)
+        expect(fuse.buildPatch(complete, [])).toEqual({
+            load_balancing: {
+                enabled: true,
+                protection_points: [grid],
+                // the battery (no has_battery flag set) is carried and appended to the empty order
+                give_way_order: [{ kind: 'battery', id: 'battery' }],
+                loads: [],
+            },
+        })
+        // with load balancing off the order and loads are not part of the patch
+        expect(fuse.buildPatch(setPath(complete, 'load_balancing.enabled', false), [])).toEqual({
+            load_balancing: { enabled: false, protection_points: [grid] },
+        })
+
+        const noRating = setPath(complete, 'system.grid.main_fuse_a', '')
+        expect(fuseStepProblems(noRating)[0]).toMatch(/^Grid: Set the grid connection fuse/)
+        const house = {
+            id: 'house',
+            name: 'House fuse',
+            position: 'house',
+            rating_a: 0,
+            phase_sensors: { l1: 'sensor.h', l2: '', l3: '' },
+        }
+        expect(fuseStepProblems(setPath(complete, 'load_balancing.protection_points', [grid, house]))).toEqual([
+            'House fuse: Rating must be a whole number of amperes between 1 and 125.',
+            'House fuse: select the L2, L3 sensor.',
+        ])
+    })
+
+    it('labels fuse settings in the review', () => {
+        expect(settingLabel('load_balancing.enabled')).toBe('Fuse protection (load balancing)')
+        expect(settingLabel('load_balancing.give_way_order.1.id')).toBe('Give-way order 2 · Device')
+        expect(settingLabel('load_balancing.protection_points.1.phase_sensors.l2')).toBe('Fuse 2 · Phase sensors · L2')
     })
 
     it('requires charge and discharge power before completing battery setup', () => {

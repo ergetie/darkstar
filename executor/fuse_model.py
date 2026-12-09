@@ -13,7 +13,7 @@ from datetime import datetime
 from itertools import pairwise
 from typing import Any, Literal
 
-from .config import LoadBalancingConfig
+from .config import ProtectionPointConfig
 
 # Assumptions: 1.13x exactly one hour (graph: no trip for >=1 h), and
 # 5x exactly 0.1 s to interpolate the instantaneous region.
@@ -89,10 +89,15 @@ def trip_time_s(
 class FuseHeatModel:
     """Heat is a trip-time fraction, integrated once per phase per tick."""
 
-    def __init__(self, config: LoadBalancingConfig, interval_seconds: float = 300):
+    def __init__(
+        self,
+        point: ProtectionPointConfig,
+        interval_seconds: float = 300,
+        target_margin_percent: float = 85.0,
+    ):
         self._signature: tuple[object, ...] | None = None
         self.reset()
-        self.configure(config, interval_seconds)
+        self.configure(point, interval_seconds, target_margin_percent)
 
     def reset(self) -> None:
         self._heat: dict[int, float] = {}
@@ -101,23 +106,31 @@ class FuseHeatModel:
         self._heat_state: dict[int, FuseHeatState] = {}
         self._relief_called: dict[int, bool] = {}
 
-    def configure(self, config: LoadBalancingConfig, interval_seconds: float) -> None:
-        custom = tuple((p.overload_percent / 100, p.time_s) for p in config.fuse_custom_points)
+    def configure(
+        self,
+        point: ProtectionPointConfig,
+        interval_seconds: float,
+        target_margin_percent: float | None = None,
+    ) -> None:
+        """Apply the point's curve; only a change of preset, rating or custom points resets heat."""
+        custom = tuple((p.overload_percent / 100, p.time_s) for p in point.fuse_custom_points)
         signature = (
-            config.fuse_preset,
-            config.main_fuse_a,
-            custom if config.fuse_preset == "custom" else None,
+            point.fuse_preset,
+            point.rating_a,
+            custom if point.fuse_preset == "custom" else None,
         )
         if signature != self._signature:
             self.reset()
             self._signature = signature
-        self.config = config
+        self.point = point
+        if target_margin_percent is not None:
+            self.target_margin_percent = target_margin_percent
         self.interval_seconds = interval_seconds
         self.points = (
             custom
-            if config.fuse_preset == "custom"
+            if point.fuse_preset == "custom"
             else DIAZED_GG_POINTS
-            if config.fuse_preset == "diazed_gg"
+            if point.fuse_preset == "diazed_gg"
             else TYP_C_POINTS
         )
         self.first_anchor = self.points[0][0]
@@ -125,12 +138,7 @@ class FuseHeatModel:
 
     @property
     def safety_percent(self) -> float:
-        explicit = self.config.fuse_safety_percent
-        return (
-            explicit
-            if explicit is not None
-            else (65 if self.config.fuse_preset == "diazed_gg" else 80)
-        )
+        return self.point.effective_safety_percent
 
     def heat(self, phase: int) -> float:
         return self._heat.get(phase, 0.0)
@@ -205,12 +213,12 @@ class FuseHeatModel:
         gap = phase in self._stale or elapsed > max(120.0, 2 * self.interval_seconds)
         self._at[phase] = now
         self._stale.discard(phase)
-        rating = self.config.main_fuse_a
+        rating = self.point.rating_a
         if rating is None or rating <= 0:
             self._heat_state[phase] = "unavailable"
             return Relief()
         multiple = momentary_a / rating
-        trip = trip_time_s(multiple, self.points, instantaneous=self.config.fuse_preset == "typ_c")
+        trip = trip_time_s(multiple, self.points, instantaneous=self.point.fuse_preset == "typ_c")
         previous_heat = self.heat(phase)
         heat = previous_heat
         if gap:
@@ -222,7 +230,7 @@ class FuseHeatModel:
         self._heat[phase] = heat
         safety = self.safety_percent / 100
         urgent = trip * safety < self.interval_seconds
-        amount = max(0.0, momentary_a - rating * self.config.target_margin_percent / 100)
+        amount = max(0.0, momentary_a - rating * self.target_margin_percent / 100)
         relief = Relief()
         if amount > 0 and (heat + 1e-12 >= safety or urgent):
             self._heat[phase] = max(heat, safety)

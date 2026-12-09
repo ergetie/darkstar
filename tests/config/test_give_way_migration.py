@@ -10,6 +10,7 @@ from executor.config import (
     LoadBalancingConfig,
     heal_give_way_order,
 )
+from tests.executor.lb_config import lb_config
 
 logging.basicConfig(level=logging.INFO)
 
@@ -128,7 +129,7 @@ class TestGiveWayMigration:
 
 
 def make_lb(order, loads=None) -> LoadBalancingConfig:
-    return LoadBalancingConfig(
+    return lb_config(
         enabled=True,
         main_fuse_a=20,
         loads=loads if loads is not None else [],

@@ -20,8 +20,6 @@ import pytz
 from sqlalchemy import create_engine
 
 from backend.learning.models import Base
-from tests.executor.fake_relief import InstantRelief
-
 from executor.actions import ActionDispatcher, HAClient
 from executor.config import (
     BalancedLoadConfig,
@@ -31,12 +29,13 @@ from executor.config import (
     ExecutorConfig,
     GiveWayOrderEntry,
     InverterConfig,
-    LoadBalancingConfig,
     NotificationConfig,
     WaterHeaterConfig,
     WaterHeaterDeviceConfig,
 )
 from executor.engine import EVChargerState, ExecutorEngine
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 TZ = pytz.timezone("Europe/Stockholm")
 
@@ -110,7 +109,7 @@ async def test_scripted_dry_run(temp_schedule, temp_db):
         target_entity="input_number.water_heater_target",
         power_kw=2.0,
     )
-    load_balancing = LoadBalancingConfig(
+    load_balancing = lb_config(
         enabled=True,
         main_fuse_a=20,
         resume_delay_s=120,
@@ -147,8 +146,9 @@ async def test_scripted_dry_run(temp_schedule, temp_db):
     t0 = TZ.localize(datetime(2026, 6, 1, 12, 0, 0))
     _FakeDateTime._current = t0
 
-    with patch("executor.engine.load_executor_config", return_value=config):
-        with patch(
+    with (
+        patch("executor.engine.load_executor_config", return_value=config),
+        patch(
             "executor.engine.load_yaml",
             return_value={
                 "input_sensors": {
@@ -158,10 +158,11 @@ async def test_scripted_dry_run(temp_schedule, temp_db):
                 },
                 "system": {"has_water_heater": True},
             },
-        ):
-            with patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db):
-                engine = ExecutorEngine("config.yaml")
-                engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
+        ),
+        patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db),
+    ):
+        engine = ExecutorEngine("config.yaml")
+        engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
 
     engine._has_ev_charger = True
     engine._has_water_heater = True
@@ -343,7 +344,7 @@ async def test_power_sensor_phase_end_to_end(temp_schedule, temp_db):
         max_current_a=16,
         phases=[1, 2, 3],
     )
-    load_balancing = LoadBalancingConfig(
+    load_balancing = lb_config(
         enabled=True,
         main_fuse_a=20,
         resume_delay_s=120,
@@ -354,6 +355,7 @@ async def test_power_sensor_phase_end_to_end(temp_schedule, temp_db):
         sensor_stale_after_s=30,
         nominal_voltage_v=220,
         loads=[],
+        sensors=("sensor.grid_l1_power", "sensor.grid_l2", "sensor.grid_l3"),
     )
     config = ExecutorConfig(
         enabled=True,
@@ -370,8 +372,9 @@ async def test_power_sensor_phase_end_to_end(temp_schedule, temp_db):
     t0 = TZ.localize(datetime(2026, 6, 1, 12, 0, 0))
     _FakeDateTime._current = t0
 
-    with patch("executor.engine.load_executor_config", return_value=config):
-        with patch(
+    with (
+        patch("executor.engine.load_executor_config", return_value=config),
+        patch(
             "executor.engine.load_yaml",
             return_value={
                 "input_sensors": {
@@ -382,10 +385,11 @@ async def test_power_sensor_phase_end_to_end(temp_schedule, temp_db):
                 },
                 "system": {},
             },
-        ):
-            with patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db):
-                engine = ExecutorEngine("config.yaml")
-                engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
+        ),
+        patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db),
+    ):
+        engine = ExecutorEngine("config.yaml")
+        engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
 
     engine._has_ev_charger = True
 
@@ -494,7 +498,7 @@ async def test_shed_ordered_above_charger_end_to_end(temp_schedule, temp_db):
     water_heater = WaterHeaterDeviceConfig(
         id="main_tank", name="Main Tank", target_entity="input_number.water_heater_target"
     )
-    load_balancing = LoadBalancingConfig(
+    load_balancing = lb_config(
         enabled=True,
         main_fuse_a=20,
         resume_delay_s=120,
@@ -532,8 +536,9 @@ async def test_shed_ordered_above_charger_end_to_end(temp_schedule, temp_db):
     t0 = TZ.localize(datetime(2026, 6, 1, 12, 0, 0))
     _FakeDateTime._current = t0
 
-    with patch("executor.engine.load_executor_config", return_value=config):
-        with patch(
+    with (
+        patch("executor.engine.load_executor_config", return_value=config),
+        patch(
             "executor.engine.load_yaml",
             return_value={
                 "input_sensors": {
@@ -543,10 +548,11 @@ async def test_shed_ordered_above_charger_end_to_end(temp_schedule, temp_db):
                 },
                 "system": {"has_water_heater": True},
             },
-        ):
-            with patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db):
-                engine = ExecutorEngine("config.yaml")
-                engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
+        ),
+        patch.object(ExecutorEngine, "_get_db_path", return_value=temp_db),
+    ):
+        engine = ExecutorEngine("config.yaml")
+        engine._load_balancer._relief_trigger = InstantRelief(config.load_balancing)
 
     engine._has_ev_charger = True
     engine._has_water_heater = True

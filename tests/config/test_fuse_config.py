@@ -7,7 +7,7 @@ import yaml
 
 from backend.api.routers.config import _validate_graceful_degradation_ranges
 from backend.config_migration import remove_deprecated_keys, template_aware_merge
-from executor.config import load_executor_config
+from executor.config import load_executor_config, validate_fuse_settings
 from executor.fuse_model import FuseHeatModel
 
 
@@ -52,33 +52,45 @@ from executor.fuse_model import FuseHeatModel
     ],
 )
 def test_invalid_settings_name_key(settings, key):
-    issues = _validate_graceful_degradation_ranges(settings)
-    assert any(f"load_balancing.{key}" in issue["message"] for issue in issues)
+    errors = validate_fuse_settings(settings, "load_balancing.protection_points[main]")
+    assert any(f"load_balancing.protection_points[main].{key}" in error for error in errors)
+
+
+def _point(**extra):
+    return {
+        "id": "main",
+        "rating_a": 16,
+        "phase_sensors": {"l1": "sensor.a", "l2": "sensor.b", "l3": "sensor.c"},
+        **extra,
+    }
 
 
 def test_custom_order_is_normalized_and_inactive_points_ignored(tmp_path):
     points = [{"overload_percent": 300, "time_s": 4}, {"overload_percent": 130, "time_s": 1200}]
     path = tmp_path / "config.yaml"
     path.write_text(
-        yaml.safe_dump({"load_balancing": {"fuse_preset": "custom", "fuse_custom_points": points}})
-    )
-    cfg = load_executor_config(str(path)).load_balancing
-    assert cfg.fuse_custom_points[0].overload_percent == 130
-    assert (
-        _validate_graceful_degradation_ranges(
-            {"fuse_preset": "typ_c", "fuse_custom_points": "ignored"}
+        yaml.safe_dump(
+            {
+                "load_balancing": {
+                    "protection_points": [_point(fuse_preset="custom", fuse_custom_points=points)]
+                }
+            }
         )
-        == []
     )
+    cfg = load_executor_config(str(path)).load_balancing.protection_points[0]
+    assert cfg.fuse_custom_points[0].overload_percent == 130
+    assert validate_fuse_settings({"fuse_preset": "typ_c", "fuse_custom_points": "ignored"}) == []
 
 
 @pytest.mark.parametrize("preset,safety", [("typ_c", 80), ("diazed_gg", 65), ("custom", 80)])
 def test_loader_preserves_unset_safety(tmp_path, preset, safety):
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"load_balancing": {"fuse_preset": preset}}))
-    cfg = load_executor_config(str(path)).load_balancing
-    assert cfg.fuse_safety_percent is None
-    assert FuseHeatModel(cfg).safety_percent == safety
+    path.write_text(
+        yaml.safe_dump({"load_balancing": {"protection_points": [_point(fuse_preset=preset)]}})
+    )
+    point = load_executor_config(str(path)).load_balancing.protection_points[0]
+    assert point.fuse_safety_percent is None
+    assert FuseHeatModel(point).safety_percent == safety
 
 
 def test_old_keys_load_then_migrate_with_logging_and_no_readdition(tmp_path, caplog):
@@ -86,7 +98,7 @@ def test_old_keys_load_then_migrate_with_logging_and_no_readdition(tmp_path, cap
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump({"load_balancing": {"enabled": True, **old}}))
     assert _validate_graceful_degradation_ranges(old) == []
-    assert load_executor_config(str(path)).load_balancing.fuse_preset == "typ_c"
+    assert load_executor_config(str(path)).load_balancing.protection_points == []
     assert not [
         record
         for record in caplog.records

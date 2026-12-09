@@ -16,17 +16,17 @@ export const guides: Guide[] = [
             'Keeps your protected fuse from tripping by throttling the EV charger, and sheds other loads as a last resort.',
         body: `Load balancing watches how much current is flowing on each of your three measured phases and steps in before your protected fuse trips. If a phase gets close to its limit, it first slows down EV charging on that phase. If that's not enough, it starts shedding other loads in an order you control, and brings them back on in reverse order once things settle down.
 
-It stays completely switched off until three things are configured: the protected fuse rating, a current or power sensor for all three phases, and at least one load in the give-way order. Until all of those are set, the feature does nothing — it's designed to fail safe.
+It stays completely switched off until three things are configured: a protection point with its rating, a current or power sensor for all three phases, and at least one load in the give-way order. Until all of those are set, the feature does nothing — it's designed to fail safe.
 
-The protected fuse can be the main fuse or a downstream fuse. Its separate protected-fuse setting defaults to the grid connection fuse from System; changing it does not change the planner’s grid connection limit. Set its physical rating (e.g. 20 A per phase) and select sensors measuring through that same fuse. Only include loads whose reduction lowers current through the protected fuse. Removing a device from the give-way list leaves its normal configuration intact.
+A protection point is a place where phase current is measured and a fuse protects what is behind it: the grid connection, a house circuit behind the battery inverter, or any other fuse. You can set up to four points. Each has its own rating, phase sensors, fuse curve and a checklist of the loads whose current passes through it. A grid point takes its rating from the grid connection fuse in System; changing a point does not change the planner’s grid connection limit. A house point additionally makes the planner keep the house load per phase under its rating while load balancing is on. L1, L2 and L3 must be the same physical phases on every point. Only tick the loads whose reduction lowers current through that point; a load ticked on no point never gives way. Removing a device from the give-way list leaves its normal configuration intact.
 
 The give-way order is the list of things the balancer is allowed to act on, ranked by your preference. The top entry gives way first when a phase overloads (e.g. slow down the EV charger before shedding the water heater), and things come back in the exact reverse order once the phase has headroom again. Use Add Load to include or remove individual EV chargers and the house battery's grid charging: when the entries above it can't free enough current, the balancer lowers the planned grid charge power evenly over all three phases, and pauses grid charging for the moment if it would drop below the inverter's minimum. Solar charging and discharge are never touched, and the charge power ramps back up toward the plan once the phases have room again.
 
-The fuse preset (Typ C, Diazed gG or Custom) estimates heat from a time-current curve. Loads give way at the safety percentage (80% for Typ C and Custom, 65% for Diazed gG by default); a very large overload needs immediate relief. Heat builds against the actual fuse rating, and reductions bring current down to the target margin (85% by default), so the fuse cools. Increases and shed-load restores wait while relief is being called or heat is rising on an affected phase, and are still limited by the room below the target margin. Custom lets you enter two overload/time points. A charger at minimum current pauses or requests eligible 1-phase relief as soon as relief is needed. A paused charger resumes after its minimum has fitted within the target margin for the resume confirm time; repeated pauses lengthen that window.
+Each point’s fuse preset (Typ C, Diazed gG or Custom) estimates heat from a time-current curve. Loads give way at the point’s safety percentage (80% for Typ C and Custom, 65% for Diazed gG by default); a very large overload needs immediate relief. Heat builds against the actual fuse rating, and reductions bring current down to the target margin (85% by default), so the fuse cools. Increases and shed-load restores wait while relief is being called or heat is rising on an affected phase, and are still limited by the room below the target margin. Custom lets you enter two overload/time points. A charger at minimum current pauses or requests eligible 1-phase relief as soon as relief is needed. A paused charger resumes after its minimum has fitted within the target margin for the resume confirm time; repeated pauses lengthen that window.
 
 The anti-flap settings (resume delay for shed loads, ramp-up step, stale-sensor timeout) control how cautiously the balancer restores loads or ramps back up — they exist so a noisy sensor reading doesn't cause the system to flicker loads on and off.
 
-Increases (EV current, battery grid charging, restoring a shed load) share one budget under your fuse: a step that was just granted counts until it shows in the measurement, so the car and the battery never ramp up together on a lagging average. The coordination settings control how long a step may wait (max time between ramp-up steps), how small a battery change is not worth writing (write deadband), how long a granted step counts if it is never measured, and which sign of your phase sensors means flow toward the protected loads. A shed load is only switched back on when there is room for its power: set its power (or a live power sensor) on the load; without either it is restored only when its whole phase is free. Water heaters and custom loads also keep a minimum on and off time so they do not toggle too often.
+Increases (EV current, battery grid charging, restoring a shed load) share one budget under your fuse: a step that was just granted counts until it shows in the measurement, so the car and the battery never ramp up together on a lagging average. The coordination settings control how long a step may wait (max time between ramp-up steps), how small a battery change is not worth writing (write deadband), how long a granted step counts if it is never measured, and and, per point, which sign of its phase sensors means flow toward the protected loads. A shed load is only switched back on when there is room for its power: set its power (or a live power sensor) on the load; without either it is restored only when its whole phase is free. Water heaters and custom loads also keep a minimum on and off time so they do not toggle too often.
 
 This is a software safety net, not a certified protection device. If your EV charger has its own built-in load-management setting, keep that enabled too as a backup.`,
         aliases: [
@@ -41,19 +41,15 @@ This is a software safety net, not a certified protection device. If your EV cha
         ],
         relatedFieldKeys: [
             'load_balancing.enabled',
-            'load_balancing.protected_fuse_a',
-            'input_sensors.grid_current_l1',
+            'load_balancing.protection_points',
             'load_balancing.give_way_order',
             'load_balancing.resume_delay_s',
             'load_balancing.target_margin_percent',
-            'load_balancing.fuse_preset',
-            'load_balancing.fuse_safety_percent',
             'load_balancing.resume_confirm_s',
             'load_balancing.sensor_stale_after_s',
             'load_balancing.max_step_interval_s',
             'load_balancing.write_deadband_percent',
             'load_balancing.pending_timeout_s',
-            'load_balancing.phase_sign',
         ],
     },
     {
@@ -144,8 +140,7 @@ This is a software safety net, not a certified protection device. If your EV cha
             'executor.notifications.on_ev_charge_start',
             'executor.notifications.on_ev_charge_stop',
             'load_balancing.target_margin_percent',
-            'load_balancing.fuse_preset',
-            'load_balancing.fuse_safety_percent',
+            'load_balancing.protection_points',
             'load_balancing.resume_confirm_s',
         ],
     },

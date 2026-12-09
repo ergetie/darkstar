@@ -1,8 +1,5 @@
 from datetime import datetime, timedelta
 
-from tests.executor.fake_relief import InstantRelief
-
-from executor.config import LoadBalancingConfig
 from executor.load_balancer import (
     EVBalancerInput,
     LoadBalancer,
@@ -11,6 +8,8 @@ from executor.load_balancer import (
     planned_kw_to_amps,
     power_to_current_a,
 )
+from tests.executor.fake_relief import InstantRelief
+from tests.executor.lb_config import lb_config
 
 
 class TestClassifyPhaseSensorUnit:
@@ -98,7 +97,7 @@ BASE = datetime(2026, 1, 1, 12, 0, 0)
 
 
 def make_lb(**overrides) -> LoadBalancer:
-    cfg = LoadBalancingConfig(
+    cfg = lb_config(
         enabled=True,
         main_fuse_a=20,
         resume_delay_s=120,
@@ -412,7 +411,7 @@ class TestFeatureGating:
     """4.7 precondition: disabled/unconfigured balancer is a pure no-op."""
 
     def test_disabled_returns_disabled_state(self):
-        cfg = LoadBalancingConfig(enabled=False)
+        cfg = lb_config(enabled=False)
         lb = LoadBalancer(cfg, relief_trigger=InstantRelief(cfg))
         ev = EVBalancerInput("goe", [1], 16, 16, min_current_a=6, max_current_a=16)
         status = lb.tick(BASE, {1: 100.0}, fresh_ts(1), [ev])
@@ -490,7 +489,7 @@ class TestPositionOrderedAllocation:
         assert out_a.state == "idle"
 
     def test_missing_main_fuse_a_returns_disabled(self):
-        cfg = LoadBalancingConfig(enabled=True, main_fuse_a=None)
+        cfg = lb_config(enabled=True, main_fuse_a=None)
         lb = LoadBalancer(cfg, relief_trigger=InstantRelief(cfg))
         status = lb.tick(BASE, {}, {}, [])
         assert status.state == "disabled"

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from backend.core.ev_power import DEFAULT_NOMINAL_VOLTAGE_V
 
-from .config import LoadBalancingConfig
+from .config import LoadBalancingConfig, ProtectionPointConfig, device_key
 from .fuse_heat_store import FuseHeatStore
 from .fuse_model import FuseHeatModel, FuseHeatState, Relief
 
@@ -65,6 +65,8 @@ def power_to_current_a(power_w: float, voltage_v: float) -> float:
 
 # Tolerance for float noise when rounding planned kW up to whole amps.
 _AMPS_EPSILON = 1e-6
+# Fit headroom reported for an entry no point carries (nothing limits it).
+_UNBOUNDED_FIT_A = 10**6
 
 # Quick re-fit anti-flap back-off (load-balancer-graceful-degradation D17).
 # A pause within REFIT_FLAP_WINDOW_S of a re-fit lengthens the next confirm
@@ -353,6 +355,46 @@ class BatteryBalancerOutput:
 BalancerEntry = EVBalancerInput | ShedLoadInput | BatteryBalancerInput
 
 
+def entry_device_key(entry: BalancerEntry) -> str:
+    """Carries-list key of a balancer entry (charger:<id>, shed:<id> or battery)."""
+    if isinstance(entry, EVBalancerInput):
+        return device_key("charger", entry.charger_id)
+    if isinstance(entry, BatteryBalancerInput):
+        return device_key("battery", "")
+    return device_key("shed", entry.load_id)
+
+
+@dataclass
+class PointReading:
+    """One protection point's phase readings for a tick."""
+
+    current_a: dict[int, float] = field(default_factory=lambda: {})
+    updated_at: dict[int, datetime] = field(default_factory=lambda: {})
+
+
+@dataclass
+class PointStatus:
+    """Per-point part of the balancer status."""
+
+    id: str
+    name: str
+    position: str
+    rating_a: int | None
+    phase_current_a: dict[int, float]
+    phase_headroom_a: dict[int, float]
+    phase_heat_percent: dict[int, float]
+    phase_heat_state: dict[int, FuseHeatState]
+    fuse_safety_percent: float | None
+    heat_sampled_at: str | None
+    relief_a: float = 0.0
+    relief_active: bool = False
+    stale: bool = False
+    # Phases without a fresh reading this tick (their current is not a measurement).
+    stale_phases: list[int] = field(default_factory=lambda: [])
+    carries: list[str] = field(default_factory=lambda: [])
+    worst: bool = False
+
+
 @dataclass
 class LoadBalancerStatus:
     """Full per-tick balancer result, suitable for logging/status surfaces."""
@@ -370,6 +412,109 @@ class LoadBalancerStatus:
     fuse_safety_percent: float | None = None
     phase_heat_state: dict[int, FuseHeatState] = field(default_factory=lambda: {})
     heat_sampled_at: str | None = None
+    # Every protection point; the top-level phase fields above mirror the first.
+    points: list[PointStatus] = field(default_factory=lambda: [])
+    worst_point: str | None = None
+
+
+class _Point:
+    """Per-point balancer state: readings, sample tracking, relief, pool, ledger, heat model."""
+
+    def __init__(
+        self,
+        cfg: ProtectionPointConfig,
+        model: FuseHeatModel,
+        trigger: ReliefTrigger,
+    ) -> None:
+        self.cfg = cfg
+        self.model = model
+        self.trigger = trigger
+        self.current: dict[int, float] = {}
+        self.updated_at: dict[int, datetime] = {}
+        # Rolling (timestamp, reading amps, own draw amps) samples over
+        # ramp_up_window_s, when the unbroken run of fresh samples started.
+        self.samples: dict[int, deque[tuple[datetime, float, float]]] = {}
+        self.fresh_since: dict[int, datetime] = {}
+        self.last_sample_ts: dict[int, datetime] = {}
+        self.last_sample_value: dict[int, float] = {}
+        self.sample_gaps: dict[int, deque[float]] = {}
+        self.fresh_phases: set[int] = set()
+        self.awaiting: dict[int, datetime] = {}
+        self.awaiting_targets: dict[int, dict[str, float]] = {}
+        self.awaiting_baseline: dict[int, dict[str, float | None]] = {}
+        # Tick-scoped: this tick's relief per phase, headroom and headroom pool.
+        self.relief: dict[int, Relief] = {}
+        self.headroom: dict[int, float] = {}
+        self.pool: dict[int, float] = {}
+        self.ledger = PendingLedger()
+
+    @property
+    def id(self) -> str:
+        return self.cfg.id
+
+    @property
+    def label(self) -> str:
+        return self.cfg.label
+
+    @property
+    def rating(self) -> int:
+        return self.cfg.rating_a or 0
+
+    def stale(self, phase: int, now: datetime, stale_after_s: float) -> bool:
+        if phase not in self.current:
+            return True
+        updated_at = self.updated_at.get(phase)
+        if updated_at is None:
+            return True
+        return (now - updated_at).total_seconds() > stale_after_s
+
+
+class _ScopedLedger:
+    """Pending-increase ledger across points (one ledger per point).
+
+    A grant is recorded on every point of the balancer's current scope (the
+    points that carry the entry being resolved); clearing and expiry apply to
+    every point. With a single point this is exactly that point's ledger.
+    """
+
+    def __init__(self, owner: "LoadBalancer") -> None:
+        self._owner = owner
+
+    def grant(
+        self,
+        key: str,
+        amps_per_phase: dict[int, float],
+        value: float,
+        tolerance: float,
+        now: datetime,
+    ) -> None:
+        for pt in self._owner.scope:
+            pt.ledger.grant(key, amps_per_phase, value, tolerance, now)
+
+    def clear(self, key: str) -> None:
+        for pt in self._owner.points:
+            pt.ledger.clear(key)
+
+    def expire(self, now: datetime, timeout_s: float, measured: dict[str, float | None]) -> None:
+        for pt in self._owner.points:
+            pt.ledger.expire(now, timeout_s, measured)
+
+    def pending_a(self, phase: int, exclude: str | None = None) -> float:
+        """Largest pending amperes on `phase` over the scope's points."""
+        return max((pt.ledger.pending_a(phase, exclude) for pt in self._owner.scope), default=0.0)
+
+    def age_s(self, key: str, now: datetime) -> float | None:
+        ages = [a for pt in self._owner.scope if (a := pt.ledger.age_s(key, now)) is not None]
+        return min(ages, default=None)
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+        for pt in self._owner.points:
+            for key, item in pt.ledger.snapshot().items():
+                known = merged.setdefault(key, {"amps": {}, "value": item["value"]})
+                for phase, amps in item["amps"].items():
+                    known["amps"][phase] = max(known["amps"].get(phase, 0.0), amps)
+        return merged
 
 
 class LoadBalancer:
@@ -416,13 +561,19 @@ class LoadBalancer:
         self._config = config
         self._selection_signature = tuple((e.kind, e.id) for e in config.give_way_order)
         self._interval_seconds = interval_seconds
-        self._fuse_model = FuseHeatModel(config, interval_seconds)
-        self._relief_trigger: ReliefTrigger = relief_trigger or self._fuse_model
+        # A custom trigger (tests, alternative detectors) replaces every point's heat model.
+        self._trigger_override = relief_trigger
+        self.points: list[_Point] = []
+        # The points the entry being resolved passes through (all outside the
+        # give-way pass); gates, the ledger and stale checks work on this scope.
+        self.scope: list[_Point] = []
+        self._ledger = _ScopedLedger(self)
+        self._sync_points()
         # Heat survives restarts only for the built-in model; restored lazily at
         # the first tick (its time base is the tick clock).
         self._heat_store = heat_store if relief_trigger is None else None
         self._heat_restored = self._heat_store is None
-        self._relief_active: set[int] = set()
+        self._relief_active: set[tuple[str, int]] = set()
         self._ev_paused_at: dict[str, datetime] = {}
         self._ev_stale_since: dict[str, datetime] = {}
         # Off commands: load_id -> off timestamp (+ human reason).
@@ -436,11 +587,6 @@ class LoadBalancer:
         # Phases each charger drew on last tick (detects a phase-set expansion,
         # e.g. the return from 1-phase to 3-phase).
         self._ev_last_phases: dict[str, frozenset[int]] = {}
-        # Per-phase rolling (timestamp, grid amps, own chargers' draw amps)
-        # samples over ramp_up_window_s, and when the current unbroken run of
-        # fresh samples started.
-        self._samples: dict[int, deque[tuple[datetime, float, float]]] = {}
-        self._fresh_since: dict[int, datetime] = {}
         # Quick re-fit (D17): since when the paused charger's current mode /
         # 1-phase alternative has continuously fitted, when it last re-fitted,
         # and its back-off step.
@@ -453,29 +599,81 @@ class LoadBalancer:
         self._battery_paused_at: datetime | None = None
         self._battery_fit_since: datetime | None = None
         self._battery_stale_since: datetime | None = None
-        # Coordinated ramping: ledger of granted increases, per-phase fresh
-        # sample tracking (D6), decision trace and the last logged decisions.
-        self._ledger = PendingLedger()
+        # Coordinated ramping: decision trace and the last logged decisions.
         self.trace = BalancerTrace()
-        self._last_sample_ts: dict[int, datetime] = {}
-        self._last_sample_value: dict[int, float] = {}
-        self._sample_gaps: dict[int, deque[float]] = {}
-        self._fresh_phases: set[int] = set()
-        # Phase -> when a cut was ordered on it and its response is awaited.
-        self._awaiting: dict[int, datetime] = {}
-        self._awaiting_targets: dict[int, dict[str, float]] = {}
-        self._awaiting_baseline: dict[int, dict[str, float | None]] = {}
-        self._blocked_cut_phases: set[int] = set()
+        # (point id, phase) pairs whose cut is blocked this tick.
+        self._blocked_cut_phases: set[tuple[str, int]] = set()
         self._last_tick_at: datetime | None = None
         self._tick_s = DEFAULT_TICK_S
         self._last_decisions: dict[str, tuple[str, str]] = {}
-        # Tick-scoped state (reset every tick): this tick's relief per phase,
-        # the headroom pool, deferred ramp requests,
+        # Tick-scoped state (reset every tick): deferred ramp requests and
         # measured phase voltage.
-        self._relief: dict[int, Relief] = {}
-        self._pool: dict[int, float] = {}
         self._ramp_requests: dict[str, Callable[[], None]] = {}
         self._voltage: dict[int, float] = {}
+
+    # --- Protection points ------------------------------------------------
+
+    def _sync_points(self) -> None:
+        """Align the per-point state with the configured points (state kept by id)."""
+        existing = {pt.id: pt for pt in self.points}
+        synced: list[_Point] = []
+        for cfg in self._config.protection_points:
+            margin = self._config.target_margin_percent
+            pt = existing.get(cfg.id)
+            if pt is None:
+                model = FuseHeatModel(cfg, self._interval_seconds, margin)
+                pt = _Point(cfg, model, self._trigger_override or model)
+            else:
+                pt.cfg = cfg
+                pt.model.configure(cfg, self._interval_seconds, margin)
+            synced.append(pt)
+        self.points = synced
+        self.scope = list(synced)
+
+    def _point(self, point_id: str) -> _Point | None:
+        return next((pt for pt in self.points if pt.id == point_id), None)
+
+    @property
+    def _relief_trigger(self) -> ReliefTrigger:
+        """The first point's overload trigger (its heat model unless overridden)."""
+        return self.points[0].trigger
+
+    @_relief_trigger.setter
+    def _relief_trigger(self, trigger: ReliefTrigger) -> None:
+        """Replace the trigger of every point (tests, alternative detectors)."""
+        self._trigger_override = trigger
+        for pt in self.points:
+            pt.trigger = trigger
+
+    @property
+    def _fuse_model(self) -> FuseHeatModel:
+        """The first point's heat model (single-point convenience)."""
+        return self.points[0].model
+
+    def _carriers(self, key: str) -> list[_Point]:
+        """Points that carry the device `key`."""
+        return [pt for pt in self.points if pt.cfg.carries(key)]
+
+    def _keys(self, phases: list[int]) -> set[tuple[str, int]]:
+        """(point id, phase) pairs of `phases` on the points of the current scope."""
+        return {(pt.id, p) for pt in self.scope for p in phases}
+
+    def _credit(self, phases: list[int], amps: float) -> None:
+        """Fold relieved amperes into the pool of exactly the scope's points."""
+        for pt in self.scope:
+            for p in phases:
+                pt.pool[p] = pt.pool.get(p, float(pt.rating)) + amps
+
+    def _pool_min(self, phases: list[int]) -> float:
+        """Tightest pooled headroom over the scope's points and `phases` (inf: none)."""
+        return min(
+            (pt.pool.get(p, float(pt.rating)) for pt in self.scope for p in phases),
+            default=math.inf,
+        )
+
+    def _increase_allowed(self, phases: list[int]) -> bool:
+        """The increase-allowed gate on every point of the scope."""
+        return all(pt.trigger.increase_allowed(phases) for pt in self.scope)
 
     @property
     def config(self) -> LoadBalancingConfig:
@@ -484,16 +682,17 @@ class LoadBalancer:
     @config.setter
     def config(self, value: LoadBalancingConfig) -> None:
         self._config = value
-        self._fuse_model.configure(value, self._interval_seconds)
+        self._sync_points()
 
     def configure(self, config: LoadBalancingConfig, interval_seconds: float) -> None:
         self._interval_seconds = interval_seconds
         if not config.auto_include_devices:
             signature = tuple((e.kind, e.id) for e in config.give_way_order)
             if signature != self._selection_signature:
-                self._awaiting.clear()
-                self._awaiting_targets.clear()
-                self._awaiting_baseline.clear()
+                for pt in self.points:
+                    pt.awaiting.clear()
+                    pt.awaiting_targets.clear()
+                    pt.awaiting_baseline.clear()
                 self._blocked_cut_phases.clear()
             self._selection_signature = signature
             selected = {(e.kind, e.id) for e in config.give_way_order}
@@ -567,69 +766,75 @@ class LoadBalancer:
     def _update_samples(
         self,
         now: datetime,
-        phase_current: dict[int, float],
-        updated_at: dict[int, datetime],
-        own_draw: dict[int, float],
+        own_draw: dict[str, dict[int, float]],
     ) -> None:
-        """Feed this tick's readings into the per-phase rolling buffers.
+        """Feed this tick's readings into every point's per-phase rolling buffers.
 
-        own_draw is the balancer's own chargers' draw per phase this tick; it
-        is stored with the grid reading so the averaged path can average the
-        rest of the house while counting the chargers at their current draw
-        (a ramp is never hidden by the averaging lag).
+        own_draw is the balancer's own devices' draw per point and phase this
+        tick (only devices the point carries); it is stored with the reading so
+        the averaged path can average the rest of the house while counting the
+        devices at their current draw (a ramp is never hidden by the averaging lag).
 
         A stale or missing phase drops its buffer: increases on it stay
         blocked until a full window of fresh samples has accumulated again.
         """
         window = self.config.ramp_up_window_s
-        self._fresh_phases = set()
-        for phase in (1, 2, 3):
-            if self._is_stale(phase, phase_current, updated_at, now):
-                self._samples.pop(phase, None)
-                self._fresh_since.pop(phase, None)
-                self._last_sample_ts.pop(phase, None)
-                continue
-            self._track_sample(phase, updated_at[phase], phase_current[phase])
-            buf = self._samples.setdefault(phase, deque())
-            self._fresh_since.setdefault(phase, now)
-            buf.append((now, phase_current[phase], own_draw.get(phase, 0.0)))
-            while buf and (now - buf[0][0]).total_seconds() > window:
-                buf.popleft()
+        for pt in self.points:
+            pt.fresh_phases = set()
+            draw = own_draw.get(pt.id, {})
+            for phase in (1, 2, 3):
+                if pt.stale(phase, now, self.config.sensor_stale_after_s):
+                    pt.samples.pop(phase, None)
+                    pt.fresh_since.pop(phase, None)
+                    pt.last_sample_ts.pop(phase, None)
+                    continue
+                self._track_sample(pt, phase, pt.updated_at[phase], pt.current[phase])
+                buf = pt.samples.setdefault(phase, deque())
+                pt.fresh_since.setdefault(phase, now)
+                buf.append((now, pt.current[phase], draw.get(phase, 0.0)))
+                while buf and (now - buf[0][0]).total_seconds() > window:
+                    buf.popleft()
 
-    def _track_sample(self, phase: int, sample_ts: datetime, value: float) -> None:
+    def _track_sample(self, pt: _Point, phase: int, sample_ts: datetime, value: float) -> None:
         """Note whether this tick brought a new sensor sample for `phase` (D6)
         and learn the sensor's update cadence from the gaps between samples."""
-        last = self._last_sample_ts.get(phase)
-        if last is not None and sample_ts == last and self._last_sample_value.get(phase) == value:
+        last = pt.last_sample_ts.get(phase)
+        if last is not None and sample_ts == last and pt.last_sample_value.get(phase) == value:
             return
-        self._fresh_phases.add(phase)
-        self._last_sample_ts[phase] = sample_ts
-        self._last_sample_value[phase] = value
+        pt.fresh_phases.add(phase)
+        pt.last_sample_ts[phase] = sample_ts
+        pt.last_sample_value[phase] = value
         if last is not None:
             gap = (sample_ts - last).total_seconds()
             if 0 < gap <= CADENCE_MAX_GAP_S:
-                self._sample_gaps.setdefault(phase, deque(maxlen=CADENCE_HISTORY)).append(gap)
+                pt.sample_gaps.setdefault(phase, deque(maxlen=CADENCE_HISTORY)).append(gap)
 
-    def _response_timeout_s(self, phase: int) -> float:
+    def _response_timeout_s(self, pt: _Point, phase: int) -> float:
         """How long to wait for a cut to show in the measurement: two detected
         sensor intervals (one tick when unknown), at most 15 s."""
-        gaps = self._sample_gaps.get(phase)
+        gaps = pt.sample_gaps.get(phase)
         cadence = statistics.median(gaps) if gaps else self._tick_s
         return min(RESPONSE_TIMEOUT_MAX_S, 2 * cadence)
 
-    def averaged_current_a(self, phase: int, now: datetime) -> float | None:
-        """Averaged phase current for the ramp-up path.
+    def averaged_current_a(
+        self, phase: int, now: datetime, point: str | None = None
+    ) -> float | None:
+        """Averaged phase current for the ramp-up path (first point unless `point` is given).
 
-        The rest of the house (grid minus the balancer's own chargers) is
-        averaged over ramp_up_window_s; the chargers count at their latest
-        draw. A one-tick house spike therefore only moves this value by its
-        share of the window, while the chargers' own ramp is seen at once.
+        The rest of the house (reading minus the balancer's own devices the
+        point carries) is averaged over ramp_up_window_s; the devices count at
+        their latest draw. A one-tick house spike therefore only moves this
+        value by its share of the window, while the devices' own ramp is seen at once.
 
         None until the phase has an unbroken run of fresh samples spanning
         the full window (after startup or a stale-sensor episode).
         """
-        since = self._fresh_since.get(phase)
-        buf = self._samples.get(phase)
+        pt = self._point(point) if point is not None else (self.points[0] if self.points else None)
+        return None if pt is None else self._avg(pt, phase, now)
+
+    def _avg(self, pt: _Point, phase: int, now: datetime) -> float | None:
+        since = pt.fresh_since.get(phase)
+        buf = pt.samples.get(phase)
         if since is None or not buf:
             return None
         if (now - since).total_seconds() < self.config.ramp_up_window_s:
@@ -637,9 +842,8 @@ class LoadBalancer:
         house_avg = sum(grid - own for _, grid, own in buf) / len(buf)
         return house_avg + buf[-1][2]
 
-    def _target_threshold_a(self) -> float:
-        fuse = self.config.main_fuse_a or 0
-        return fuse * self.config.target_margin_percent / 100.0
+    def _target_threshold_a(self, pt: _Point) -> float:
+        return pt.rating * self.config.target_margin_percent / 100.0
 
     # --- Shared room gate (D2) ---------------------------------------------
 
@@ -651,30 +855,45 @@ class LoadBalancer:
         """Watts per ampere drawn evenly on every one of `phases`."""
         return sum(self._volts(p) for p in phases)
 
-    def _room_a(self, phases: list[int], now: datetime, whole_phase: bool = False) -> float | None:
-        """Room for a new increase on the tightest of `phases`.
+    def _room_pt(
+        self, pt: _Point, phases: list[int], now: datetime, whole_phase: bool = False
+    ) -> float | None:
+        """Room for a new increase on the tightest of `phases` at one point.
 
         Averaged current plus every pending (granted, unmeasured) increase
         must stay within the target margin, and the momentary headroom after
         this tick's cuts minus the pending increases must stay non-negative.
-        Everything granted earlier this tick is already in the ledger, so the
-        budget is shared by all increase paths. `whole_phase` measures against
-        the full fuse rating instead (unknown-power load: the phase must be
-        free). None while a phase lacks a full window of fresh samples.
+        `whole_phase` measures against the full rating instead (unknown-power
+        load: the phase must be free). None while a phase lacks a full window
+        of fresh samples.
         """
-        fuse = self.config.main_fuse_a or 0
-        ceiling = float(fuse) if whole_phase else self._target_threshold_a()
+        ceiling = float(pt.rating) if whole_phase else self._target_threshold_a(pt)
         room = math.inf
         for p in phases:
-            avg = self.averaged_current_a(p, now)
+            avg = self._avg(pt, p, now)
             if avg is None:
                 return None
-            pending = self._ledger.pending_a(p)
+            pending = pt.ledger.pending_a(p)
             room = min(
                 room,
                 ceiling - avg - pending,
-                self._pool.get(p, float(fuse)) - pending,
+                pt.pool.get(p, float(pt.rating)) - pending,
             )
+        return room
+
+    def _room_a(self, phases: list[int], now: datetime, whole_phase: bool = False) -> float | None:
+        """Room for a new increase: the minimum over every point of the scope.
+
+        Everything granted earlier this tick is already in the ledgers, so the
+        budget is shared by all increase paths. None while any point lacks a
+        full window of fresh samples; unbounded when no point carries the entry.
+        """
+        room = math.inf
+        for pt in self.scope:
+            pt_room = self._room_pt(pt, phases, now, whole_phase)
+            if pt_room is None:
+                return None
+            room = min(room, pt_room)
         return room
 
     def _pacing_ok(self, key: str, now: datetime) -> bool:
@@ -703,20 +922,29 @@ class LoadBalancer:
         return wanted_a if room + _AMPS_EPSILON >= wanted_a else 0.0
 
     def _persist_heat(self, now: datetime) -> None:
-        """Save fuse heat (rate-limited, at once when relief starts or stops)."""
+        """Save fuse heat (rate-limited, at once when relief starts or stops on any point)."""
         if self._heat_store is None:
             return
         try:
-            active = {p for p, r in self._relief.items() if r.amount_a > 0 or r.urgent}
+            active = {
+                (pt.id, p)
+                for pt in self.points
+                for p, r in pt.relief.items()
+                if r.amount_a > 0 or r.urgent
+            }
             transition = active != self._relief_active
             self._relief_active = active
-            self._heat_store.save(self._fuse_model, now, force=transition)
+            self._heat_store.save({pt.id: pt.model for pt in self.points}, now, force=transition)
         except Exception:
             logger.exception("Fuse heat state could not be saved")
 
     def _urgent_phases(self, phases: list[int]) -> list[int]:
-        """Phases where the trigger demands an immediate reduction."""
-        return [p for p in phases if (r := self._relief.get(p)) is not None and r.urgent]
+        """Phases where the trigger of a scope point demands an immediate reduction."""
+        return [
+            p
+            for p in phases
+            if any((r := pt.relief.get(p)) is not None and r.urgent for pt in self.scope)
+        ]
 
     def three_phase_fits(
         self,
@@ -726,75 +954,98 @@ class LoadBalancer:
         min_current_a: int,
         now: datetime,
         charger_id: str | None = None,
+        device: str | None = None,
     ) -> bool:
         """Whether a charger held in 1-phase may return to 3-phase.
 
         Every line the charger would use in 3-phase mode must have a full
         averaging window and room for the charger at min_current_a (where it
-        restarts after the switch) within the target margin. On the lines it
+        restarts after the switch) within the target margin, on every point
+        that carries it (`device`, default the charger's key). On the lines it
         already draws on, its current draw is swapped for min_current_a.
         """
-        if not self.config.enabled or self.config.main_fuse_a is None:
+        if not self.config.enabled or not self.points:
             return True
         key = f"charger:{charger_id}" if charger_id is not None else None
-        if key is not None and not self._pacing_ok(key, now):
-            return False
-        for line in three_phase_lines:
-            wanted = max(0.0, min_current_a - (current_draw_a if line in current_lines else 0.0))
-            room = self._room_a([line], now)
-            if room is None or room + _AMPS_EPSILON < wanted:
+        carrier_key = device or key
+        saved_scope = self.scope
+        if carrier_key is not None:
+            self.scope = self._carriers(carrier_key)
+        try:
+            if key is not None and not self._pacing_ok(key, now):
                 return False
-        if charger_id is not None:
-            # The return is a granted increase: count it until it is measured.
-            self._ledger.grant(
-                f"phase_return:{charger_id}",
-                {p: float(min_current_a) for p in three_phase_lines if p not in current_lines},
-                float(min_current_a),
-                0.5,
-                now,
-            )
-        return True
-
-    def _is_stale(
-        self,
-        phase: int,
-        phase_current_a: dict[int, float],
-        grid_current_updated_at: dict[int, datetime],
-        now: datetime,
-    ) -> bool:
-        if phase not in phase_current_a:
+            for line in three_phase_lines:
+                wanted = max(
+                    0.0, min_current_a - (current_draw_a if line in current_lines else 0.0)
+                )
+                room = self._room_a([line], now)
+                if room is None or room + _AMPS_EPSILON < wanted:
+                    return False
+            if charger_id is not None:
+                # The return is a granted increase: count it until it is measured.
+                self._ledger.grant(
+                    f"phase_return:{charger_id}",
+                    {p: float(min_current_a) for p in three_phase_lines if p not in current_lines},
+                    float(min_current_a),
+                    0.5,
+                    now,
+                )
             return True
-        updated_at = grid_current_updated_at.get(phase)
-        if updated_at is None:
-            return True
-        return (now - updated_at).total_seconds() > self.config.sensor_stale_after_s
+        finally:
+            self.scope = saved_scope
 
-    def _describe_stale_phases(
-        self,
-        stale_phases: list[int],
-        phase_current_a: dict[int, float],
-        grid_current_updated_at: dict[int, datetime],
-        now: datetime,
-    ) -> str:
-        """Name each stale phase as L1..L3 with "no reading" or the real reading age."""
+    def _is_stale(self, phase: int, now: datetime) -> bool:
+        """A scope point has no fresh reading for `phase`."""
+        return any(pt.stale(phase, now, self.config.sensor_stale_after_s) for pt in self.scope)
+
+    def _describe_stale_phases(self, stale_phases: list[int], now: datetime) -> str:
+        """Name each stale phase as L1..L3 with "no reading" or the real reading age
+        (prefixed with the point when several points are configured)."""
         parts: list[str] = []
         for phase in stale_phases:
-            updated_at = grid_current_updated_at.get(phase)
-            if phase not in phase_current_a or updated_at is None:
-                parts.append(f"L{phase} no reading")
-            else:
-                parts.append(f"L{phase} age {int((now - updated_at).total_seconds())}s")
+            for pt in self.scope:
+                if not pt.stale(phase, now, self.config.sensor_stale_after_s):
+                    continue
+                prefix = f"{pt.label} " if len(self.points) > 1 else ""
+                updated_at = pt.updated_at.get(phase)
+                if phase not in pt.current or updated_at is None:
+                    parts.append(f"{prefix}L{phase} no reading")
+                else:
+                    parts.append(f"{prefix}L{phase} age {int((now - updated_at).total_seconds())}s")
         return ", ".join(parts)
+
+    def _named_phases(
+        self,
+        phases: list[int],
+        flagged: "Callable[[_Point, int], bool]",
+        *,
+        sep: str = ", ",
+    ) -> str:
+        """Phases as ``L2`` (one point) or ``Grid L2`` (several points) for a reason text.
+
+        With several points each phase is named once per scope point for which
+        `flagged(point, phase)` holds, so the text says which fuse is meant; when no
+        point flags any phase (or only one point exists) the plain ``L2`` list is used.
+        """
+        names: list[str] = []
+        if len(self.points) > 1:
+            names = [
+                f"{pt.label} L{phase}"
+                for phase in phases
+                for pt in self.scope
+                if flagged(pt, phase)
+            ]
+        return sep.join(names or [f"L{phase}" for phase in phases])
+
+    def _overloaded(self, point: _Point, phase: int) -> bool:
+        """Whether the point's pooled headroom on `phase` is negative this tick."""
+        return point.pool.get(phase, float(point.rating)) < 0
 
     def _resolve_ev(
         self,
         ev: EVBalancerInput,
         binding_phases: list[int],
         now: datetime,
-        phase_current: dict[int, float],
-        updated_at: dict[int, datetime],
-        pool_headroom: dict[int, float],
-        main_fuse_a: int,
         resume_blocked: bool = False,
         hold_for_relief: bool = False,
     ) -> tuple[EVBalancerOutput, bool, bool, bool]:
@@ -804,10 +1055,6 @@ class LoadBalancer:
             ev,
             binding_phases,
             now,
-            phase_current,
-            updated_at,
-            pool_headroom,
-            main_fuse_a,
             resume_blocked,
             hold_for_relief,
         )
@@ -825,10 +1072,6 @@ class LoadBalancer:
         ev: EVBalancerInput,
         binding_phases: list[int],
         now: datetime,
-        phase_current: dict[int, float],
-        updated_at: dict[int, datetime],
-        pool_headroom: dict[int, float],
-        main_fuse_a: int,
         resume_blocked: bool = False,
         hold_for_relief: bool = False,
     ) -> tuple[EVBalancerOutput, bool, bool, bool]:
@@ -847,9 +1090,7 @@ class LoadBalancer:
         flags feed the tick-level `any_*` aggregates that drive the overall
         balancer state.
         """
-        stale_phases = [
-            p for p in binding_phases if self._is_stale(p, phase_current, updated_at, now)
-        ]
+        stale_phases = [p for p in binding_phases if self._is_stale(p, now)]
 
         if stale_phases and ev.current_setpoint_a is None and ev.planner_target_a is None:
             # Idle and unplanned: nothing to protect, so stale readings never
@@ -888,7 +1129,7 @@ class LoadBalancer:
             self._clear_fit_timers(ev.charger_id)
             stale_since = self._ev_stale_since.setdefault(ev.charger_id, now)
             stale_elapsed = (now - stale_since).total_seconds()
-            stale_desc = self._describe_stale_phases(stale_phases, phase_current, updated_at, now)
+            stale_desc = self._describe_stale_phases(stale_phases, now)
             if stale_elapsed >= self.config.resume_delay_s:
                 # Escalating stale_fallback -> a full pause: record the pause
                 # start (if not already paused) so that once the sensor comes
@@ -923,7 +1164,7 @@ class LoadBalancer:
             )
 
         self._ev_stale_since.pop(ev.charger_id, None)
-        binding_headroom = min(pool_headroom.get(p, main_fuse_a) for p in binding_phases)
+        binding_headroom = self._pool_min(binding_phases)
 
         if ev.current_setpoint_a is None:
             if ev.planner_target_a is None:
@@ -933,9 +1174,7 @@ class LoadBalancer:
 
             paused_at = self._ev_paused_at.get(ev.charger_id)
             if paused_at is not None:
-                return self._refit_paused(
-                    ev, binding_phases, now, pool_headroom, main_fuse_a, paused_at, resume_blocked
-                )
+                return self._refit_paused(ev, binding_phases, now, paused_at, resume_blocked)
             self._clear_fit_timers(ev.charger_id)
             start_headroom = self._room_a(binding_phases, now)
             start_headroom = 0.0 if start_headroom is None else start_headroom
@@ -993,17 +1232,25 @@ class LoadBalancer:
                 setpoint, ev.effective_draw_a if ev.effective_draw_a is not None else setpoint
             )
             urgent = self._urgent_phases(binding_phases) if hold_for_relief else []
-            if urgent and not (set(binding_phases) & self._blocked_cut_phases):
+            if urgent and not (self._keys(binding_phases) & self._blocked_cut_phases):
                 # Urgent fuse relief outranks the hold for unmeasured shed
                 # relief: pause at once (D16). Without a hold, the normal
                 # reduce/degrade ladder below applies unchanged.
+                urgent_desc = (
+                    self._named_phases(
+                        urgent,
+                        lambda pt, p: (r := pt.relief.get(p)) is not None and r.urgent,
+                    )
+                    if len(self.points) > 1
+                    else str(urgent)
+                )
                 return self._pause_charging(
                     ev,
                     now,
-                    f"Phase(s) {urgent} require urgent fuse relief — pausing immediately",
+                    f"Phase(s) {urgent_desc} require urgent fuse relief — pausing immediately",
                 )
             if (
-                hold_for_relief or set(binding_phases) & self._blocked_cut_phases
+                hold_for_relief or self._keys(binding_phases) & self._blocked_cut_phases
             ) and setpoint >= ev.min_current_a:
                 # A higher-listed shed entry gave way this tick on a shared
                 # phase — hold the setpoint until its relief is measured
@@ -1016,12 +1263,23 @@ class LoadBalancer:
                     else draw
                 )
                 hold_target = min(setpoint, max(ev.min_current_a, min(draw, hold_ceiling)))
+                hold_phases = (
+                    self._named_phases(
+                        binding_phases,
+                        lambda pt, p: (
+                            self._overloaded(pt, p) or (pt.id, p) in self._blocked_cut_phases
+                        ),
+                    )
+                    if len(self.points) > 1
+                    else None
+                )
                 return (
                     EVBalancerOutput(
                         ev.charger_id,
                         hold_target,
                         "throttling",
-                        f"Holding {hold_target}A — waiting for relief to show on overloaded phase(s)",
+                        f"Holding {hold_target}A — waiting for relief to show on "
+                        + (f"overloaded {hold_phases}" if hold_phases else "overloaded phase(s)"),
                     ),
                     False,
                     False,
@@ -1029,9 +1287,7 @@ class LoadBalancer:
                 )
             new_target = math.floor(draw + binding_headroom)
             if new_target < ev.min_current_a:
-                return self._degrade_at_floor(
-                    ev, binding_phases, now, phase_current, pool_headroom, main_fuse_a
-                )
+                return self._degrade_at_floor(ev, binding_phases, now)
             # A reduction above the floor keeps charging.
             return (
                 EVBalancerOutput(
@@ -1065,7 +1321,7 @@ class LoadBalancer:
                 False,
             )
 
-        if not self._relief_trigger.increase_allowed(binding_phases):
+        if not self._increase_allowed(binding_phases):
             return (
                 EVBalancerOutput(
                     ev.charger_id,
@@ -1117,24 +1373,28 @@ class LoadBalancer:
         self._ramp_requests[key] = ramp
         return hold, False, False, True
 
-    def _fit_amps(self, lines: list[int], pool_headroom: dict[int, float], main_fuse_a: int) -> int:
+    def _fit_amps(self, lines: list[int]) -> int:
         """Whole amps a charger could start at on `lines` right now: the
         momentary headroom (after this tick's other give-way decisions) kept
-        within target_margin_percent of the fuse, on the tightest line."""
-        margin_reserve = main_fuse_a - self._target_threshold_a()
+        within target_margin_percent of the rating, on the tightest line of
+        every point that carries it."""
         room = min(
-            pool_headroom.get(p, main_fuse_a) - margin_reserve - self._ledger.pending_a(p)
-            for p in lines
+            (
+                pt.pool.get(p, float(pt.rating))
+                - (pt.rating - self._target_threshold_a(pt))
+                - pt.ledger.pending_a(p)
+                for pt in self.scope
+                for p in lines
+            ),
+            default=_UNBOUNDED_FIT_A,
         )
-        return math.floor(room + _AMPS_EPSILON)
+        return math.floor(min(room, _UNBOUNDED_FIT_A) + _AMPS_EPSILON)
 
     def _refit_paused(
         self,
         ev: EVBalancerInput,
         binding_phases: list[int],
         now: datetime,
-        pool_headroom: dict[int, float],
-        main_fuse_a: int,
         paused_at: datetime,
         resume_blocked: bool,
     ) -> tuple[EVBalancerOutput, bool, bool, bool]:
@@ -1155,7 +1415,7 @@ class LoadBalancer:
         paused_for = int((now - paused_at).total_seconds())
         confirm_s = self.refit_confirm_s(cid)
 
-        current_amps = self._fit_amps(binding_phases, pool_headroom, main_fuse_a)
+        current_amps = self._fit_amps(binding_phases)
         if current_amps >= floor:
             self._ev_fit_since.setdefault(cid, now)
         else:
@@ -1166,11 +1426,7 @@ class LoadBalancer:
             and len(binding_phases) > 1
             and ev.phase_1_line in binding_phases
         )
-        one_phase_amps = (
-            self._fit_amps([ev.phase_1_line], pool_headroom, main_fuse_a)
-            if one_phase_offered
-            else 0
-        )
+        one_phase_amps = self._fit_amps([ev.phase_1_line]) if one_phase_offered else 0
         if one_phase_offered and one_phase_amps >= floor:
             self._ev_fit_1p_since.setdefault(cid, now)
         else:
@@ -1201,7 +1457,7 @@ class LoadBalancer:
         ceiling = min(ev.max_current_a, ev.planner_target_a or floor)
         wanted = max(floor, min(current_amps if use_current else one_phase_amps, ceiling))
         resume_phases = binding_phases if use_current else [ev.phase_1_line]
-        if not self._relief_trigger.increase_allowed(resume_phases):
+        if not self._increase_allowed(resume_phases):
             return (
                 EVBalancerOutput(
                     cid,
@@ -1236,7 +1492,12 @@ class LoadBalancer:
             return EVBalancerOutput(cid, amps, "throttling", reason), False, False, True
         reason = (
             f"Resuming 1-phase on L{ev.phase_1_line} at {amps}A — "
-            f"{'/'.join(f'L{p}' for p in binding_phases if p != ev.phase_1_line)} "
+            + self._named_phases(
+                [p for p in binding_phases if p != ev.phase_1_line],
+                lambda pt, p: pt.pool.get(p, float(pt.rating)) < floor,
+                sep="/",
+            )
+            + " "
             f"still without room for {floor}A (paused {paused_for}s)"
         )
         return (
@@ -1258,15 +1519,21 @@ class LoadBalancer:
         ev: EVBalancerInput,
         binding_phases: list[int],
         now: datetime,
-        phase_current: dict[int, float],
-        pool_headroom: dict[int, float],
-        main_fuse_a: int,
     ) -> tuple[EVBalancerOutput, bool, bool, bool]:
         """At the floor, request eligible 1-phase relief or pause immediately."""
         floor = ev.min_current_a
         if self._urgent_phases(binding_phases):
+            urgent_note = (
+                " on "
+                + self._named_phases(
+                    self._urgent_phases(binding_phases),
+                    lambda pt, p: (r := pt.relief.get(p)) is not None and r.urgent,
+                )
+                if len(self.points) > 1
+                else ""
+            )
             return self._pause_charging(
-                ev, now, "Urgent fuse relief at the minimum current — pausing"
+                ev, now, f"Urgent fuse relief{urgent_note} at the minimum current — pausing"
             )
 
         if ev.current_setpoint_a is not None and ev.current_setpoint_a < floor:
@@ -1277,7 +1544,7 @@ class LoadBalancer:
                 f"Overload with setpoint {ev.current_setpoint_a}A below the {floor}A floor — pausing",
             )
 
-        overloaded = [p for p in binding_phases if pool_headroom.get(p, main_fuse_a) < 0]
+        overloaded = [p for p in binding_phases if self._pool_min([p]) < 0]
         if (
             ev.relief_available
             and (ev.goal_at_risk or ev.surplus_slot)
@@ -1292,7 +1559,7 @@ class LoadBalancer:
                     floor,
                     "throttling",
                     f"1-phase on L{ev.phase_1_line} — relieving "
-                    + ", ".join(f"L{p}" for p in overloaded),
+                    + self._named_phases(overloaded, self._overloaded),
                     relief_1p_requested=True,
                 ),
                 False,
@@ -1303,7 +1570,7 @@ class LoadBalancer:
         return self._pause_charging(
             ev,
             now,
-            f"Overload on {', '.join(f'L{p}' for p in overloaded) or 'charger phases'} "
+            f"Overload on {self._named_phases(overloaded, self._overloaded) or 'charger phases'} "
             f"at the {floor}A floor — pausing",
         )
 
@@ -1332,10 +1599,6 @@ class LoadBalancer:
         self,
         battery: BatteryBalancerInput,
         now: datetime,
-        phase_current: dict[int, float],
-        updated_at: dict[int, datetime],
-        pool_headroom: dict[int, float],
-        main_fuse_a: int,
         resume_blocked: bool,
         hold_for_relief: bool,
     ) -> tuple[BatteryBalancerOutput, float]:
@@ -1384,10 +1647,10 @@ class LoadBalancer:
                 state = "idle"
             return BatteryBalancerOutput(planned, new_cap, state, reason, phases, urgent)
 
-        stale_phases = [p for p in phases if self._is_stale(p, phase_current, updated_at, now)]
+        stale_phases = [p for p in phases if self._is_stale(p, now)]
         if stale_phases:
             self._battery_fit_since = None
-            desc = self._describe_stale_phases(stale_phases, phase_current, updated_at, now)
+            desc = self._describe_stale_phases(stale_phases, now)
             stale_since = self._battery_stale_since or now
             self._battery_stale_since = stale_since
             stale_elapsed = (now - stale_since).total_seconds()
@@ -1421,12 +1684,12 @@ class LoadBalancer:
             )
         self._battery_stale_since = None
 
-        binding = min(pool_headroom.get(p, main_fuse_a) for p in phases)
+        binding = self._pool_min(phases)
         if binding < 0:
             self._battery_fit_since = None
             if self._battery_paused_at is not None:
                 return output(0.0, "Battery: grid charging paused — phases still overloaded"), 0.0
-            if set(phases) & self._blocked_cut_phases or (
+            if self._keys(phases) & self._blocked_cut_phases or (
                 hold_for_relief and not self._urgent_phases(phases)
             ):
                 return (
@@ -1472,7 +1735,7 @@ class LoadBalancer:
 
         if self._battery_paused_at is not None:
             min_a = battery.min_w / w_per_a
-            room_a = self._fit_amps(phases, pool_headroom, main_fuse_a)
+            room_a = self._fit_amps(phases)
             if room_a + _AMPS_EPSILON >= min_a and room_a > 0:
                 if self._battery_fit_since is None:
                     self._battery_fit_since = now
@@ -1503,7 +1766,7 @@ class LoadBalancer:
                     ),
                     0.0,
                 )
-            if not self._relief_trigger.increase_allowed(phases):
+            if not self._increase_allowed(phases):
                 return (
                     output(
                         0.0,
@@ -1534,7 +1797,7 @@ class LoadBalancer:
         if cap >= planned:
             return output(planned, ""), 0.0
 
-        if not self._relief_trigger.increase_allowed(phases):
+        if not self._increase_allowed(phases):
             return output(
                 cap,
                 f"Battery: holding {cap / 1000:.1f} kW — waiting while the fuse is "
@@ -1579,12 +1842,13 @@ class LoadBalancer:
         """(amperes per phase a restore needs, whole-phase-free rule) (D4).
 
         The load's power is spread evenly over its phases. Unknown power is
-        counted as a full main fuse on its phases: it restores only when the
-        whole phase is free.
+        counted as a full rating on its phases at every point that carries it:
+        it restores only when the whole phase is free (need is then 0 here and
+        each point's own rating applies).
         """
         if entry.power_w is not None and entry.power_source != "worst_case":
             return max(0.0, entry.power_w) / self._w_per_a(entry.phases), False
-        return float(self.config.main_fuse_a or 0), True
+        return 0.0, True
 
     def tick(
         self,
@@ -1593,28 +1857,39 @@ class LoadBalancer:
         grid_current_updated_at: dict[int, datetime] | None,
         entries: list[BalancerEntry],
         phase_voltage_v: dict[int, float] | None = None,
+        point_readings: dict[str, PointReading] | None = None,
     ) -> LoadBalancerStatus:
         """Run one balancer tick over the ordered give-way entries (top first).
 
         phase_voltage_v: fresh measured grid voltage per phase (battery W/A
         conversion); phases without one use the nominal voltage.
+        point_readings: readings per protection point id. Without it the
+        `grid_current_a` / `grid_current_updated_at` pair is the first point's.
         """
-        main_fuse_a = self.config.main_fuse_a
-        if not self.config.enabled or main_fuse_a is None:
+        points = self.points
+        if not self.config.enabled or not points or self.config.unconfigured_reason:
             self._active_shedding.clear()
             self._shed_reason.clear()
             self._last_decisions.clear()
             return LoadBalancerStatus(
                 enabled=False,
                 state="disabled",
-                reason="Load balancing disabled or unconfigured",
-                main_fuse_a=main_fuse_a,
+                reason=self.config.unconfigured_reason or "Load balancing disabled or unconfigured",
+                main_fuse_a=points[0].cfg.rating_a if points else None,
                 phase_current_a={},
                 phase_headroom_a={},
             )
 
-        phase_current = grid_current_a or {}
-        updated_at = grid_current_updated_at or {}
+        stale_after = self.config.sensor_stale_after_s
+        for index, pt in enumerate(points):
+            if point_readings is not None:
+                reading = point_readings.get(pt.id)
+            elif index == 0:
+                reading = PointReading(grid_current_a or {}, grid_current_updated_at or {})
+            else:
+                reading = None
+            pt.current = dict(reading.current_a) if reading else {}
+            pt.updated_at = dict(reading.updated_at) if reading else {}
         self._voltage = {p: v for p, v in (phase_voltage_v or {}).items() if v and v > 0}
         if self._last_tick_at is not None:
             dt = (now - self._last_tick_at).total_seconds()
@@ -1628,27 +1903,41 @@ class LoadBalancer:
         if not self._heat_restored and self._heat_store is not None:
             self._heat_restored = True
             try:
-                self._heat_store.load(self._fuse_model, now)
+                self._heat_store.load({pt.id: pt.model for pt in points}, now)
             except Exception:
                 logger.exception("Fuse heat state could not be restored")
-        self._relief = {
-            p: self._relief_trigger.relief_needed(
-                p, phase_current.get(p, 0.0), now, self._is_stale(p, phase_current, updated_at, now)
-            )
-            for p in (1, 2, 3)
-        }
+        for pt in points:
+            pt.relief = {
+                p: pt.trigger.relief_needed(
+                    p, pt.current.get(p, 0.0), now, pt.stale(p, now, stale_after)
+                )
+                for p in (1, 2, 3)
+            }
         self._persist_heat(now)
-        headroom = {p: main_fuse_a - phase_current[p] for p in phase_current}
-        # Running headroom pool consumed/replenished as each charger is
-        # resolved top-down (see class docstring); kept separate from
-        # `headroom` (raw, used for restore checks) so single-charger
-        # behavior is unaffected by this bookkeeping.
-        pool_headroom = {
-            p: (-r.amount_a if r.amount_a > 0 else max(0.0, headroom.get(p, float(main_fuse_a))))
-            for p, r in self._relief.items()
+        for pt in points:
+            pt.headroom = {p: pt.rating - pt.current[p] for p in pt.current}
+            # Running headroom pool consumed/replenished as each charger is
+            # resolved top-down (see class docstring); kept separate from
+            # `headroom` (raw, used for restore checks) so single-charger
+            # behavior is unaffected by this bookkeeping.
+            pt.pool = {
+                p: (
+                    -r.amount_a
+                    if r.amount_a > 0
+                    else max(0.0, pt.headroom.get(p, float(pt.rating)))
+                )
+                for p, r in pt.relief.items()
+            }
+        carriers: dict[str, list[_Point]] = {
+            entry_device_key(e): self._carriers(entry_device_key(e)) for e in entries
         }
-        self._pool = pool_headroom
-        own_draw: dict[int, float] = {}
+
+        def carriers_of(entry: BalancerEntry) -> list[_Point]:
+            return carriers[entry_device_key(entry)]
+
+        # The own-device draw is counted per point, only on the points that
+        # carry the device (a point it does not pass cannot see its draw).
+        own_draw: dict[str, dict[int, float]] = {pt.id: {} for pt in points}
         for entry in entries:
             if isinstance(entry, EVBalancerInput) and entry.current_setpoint_a is not None:
                 draw = min(
@@ -1657,8 +1946,9 @@ class LoadBalancer:
                     if entry.effective_draw_a is not None
                     else entry.current_setpoint_a,
                 )
-                for p in entry.phases or [1, 2, 3]:
-                    own_draw[p] = own_draw.get(p, 0.0) + draw
+                for pt in carriers_of(entry):
+                    for p in entry.phases or [1, 2, 3]:
+                        own_draw[pt.id][p] = own_draw[pt.id].get(p, 0.0) + draw
             elif isinstance(entry, BatteryBalancerInput) and entry.active:
                 # Like the chargers: counted at its latest draw (measured, else
                 # the applied cap) so the averaging lag never hides its ramp.
@@ -1669,9 +1959,12 @@ class LoadBalancer:
                     if entry.measured_w is not None
                     else entry.applied_cap_w
                 )
-                for p in battery_phases:
-                    own_draw[p] = own_draw.get(p, 0.0) + max(0.0, battery_w) / w_per_a
-        self._update_samples(now, phase_current, updated_at, own_draw)
+                for pt in carriers_of(entry):
+                    for p in battery_phases:
+                        own_draw[pt.id][p] = (
+                            own_draw[pt.id].get(p, 0.0) + max(0.0, battery_w) / w_per_a
+                        )
+        self._update_samples(now, own_draw)
 
         # Granted increases expire when measured (or by timeout).
         measured: dict[str, float | None] = {}
@@ -1686,19 +1979,25 @@ class LoadBalancer:
         # sensor sample, and a further cut waits for the actuator's response.
         # Gated phases are treated like a shed's unmeasured relief: entries
         # holding their setpoint instead of cutting again (unless urgent).
-        overloaded_phases = {p for p, r in self._relief.items() if r.amount_a > 0}
-        for p in list(self._awaiting):
-            if p not in overloaded_phases:
-                del self._awaiting[p]
-        pending_relief_phases: set[int] = set()
-        for p in overloaded_phases:
-            awaiting_since = self._awaiting.get(p)
-            targets = self._awaiting_targets.get(p, {})
+        overloaded_keys = {
+            (pt.id, p) for pt in points for p, r in pt.relief.items() if r.amount_a > 0
+        }
+        for pt in points:
+            for p in list(pt.awaiting):
+                if (pt.id, p) not in overloaded_keys:
+                    del pt.awaiting[p]
+        pending_relief_phases: set[tuple[str, int]] = set()
+        for point_id, p in overloaded_keys:
+            pt = self._point(point_id)
+            if pt is None:
+                continue
+            awaiting_since = pt.awaiting.get(p)
+            targets = pt.awaiting_targets.get(p, {})
             responded = bool(targets) and all(
                 (value := measured.get(key)) is not None
                 and value <= target + _AMPS_EPSILON
                 and (
-                    (baseline := self._awaiting_baseline.get(p, {}).get(key)) is None
+                    (baseline := pt.awaiting_baseline.get(p, {}).get(key)) is None
                     or abs(value - baseline) > _AMPS_EPSILON
                 )
                 for key, target in targets.items()
@@ -1706,17 +2005,17 @@ class LoadBalancer:
             if (
                 awaiting_since is not None
                 and not responded
-                and (now - awaiting_since).total_seconds() < self._response_timeout_s(p)
+                and (now - awaiting_since).total_seconds() < self._response_timeout_s(pt, p)
             ):
-                pending_relief_phases.add(p)
+                pending_relief_phases.add((pt.id, p))
                 continue
-            self._awaiting.pop(p, None)
-            if p not in self._fresh_phases:
-                pending_relief_phases.add(p)
+            pt.awaiting.pop(p, None)
+            if p not in pt.fresh_phases:
+                pending_relief_phases.add((pt.id, p))
         # Phases waiting only on the response of an earlier tick's cut (not on
         # relief ordered this tick) never hold a shed back when urgent.
         self._blocked_cut_phases = set(pending_relief_phases)
-        carried_gate: set[int] = set()
+        carried_gate: set[tuple[str, int]] = set()
 
         # Drop shed state for loads no longer configured (order self-heals at
         # config load; a dangling id here would block restores forever).
@@ -1789,29 +2088,37 @@ class LoadBalancer:
                 return
             shed_at = self._shed_at[entry.load_id]
             elapsed = (now - shed_at).total_seconds()
-            healthy = all(headroom.get(p, main_fuse_a) >= 0 for p in entry.phases)
+            healthy = all(
+                pt.headroom.get(p, pt.rating) >= 0 for pt in self.scope for p in entry.phases
+            )
             if elapsed < max(self.config.resume_delay_s, entry.min_off_s) or not healthy:
                 return
-            if not self._relief_trigger.increase_allowed(entry.phases):
+            if not self._increase_allowed(entry.phases):
                 restore_notes[entry.load_id] = (
                     "restore waits: fuse is being relieved or heat is rising on a load phase"
                 )
                 return
             need_a, whole_phase = self._restore_need(entry)
-            room = self._room_a(entry.phases, now, whole_phase)
-            if room is not None and room + _AMPS_EPSILON >= need_a:
+            fits = True
+            for pt in self.scope:
+                room = self._room_pt(pt, entry.phases, now, whole_phase)
+                if room is None or room + _AMPS_EPSILON < (pt.rating if whole_phase else need_a):
+                    fits = False
+                    break
+            if fits:
                 self._shed_at.pop(entry.load_id, None)
                 self._shed_reason.pop(entry.load_id, None)
                 self._active_shedding.discard(entry.load_id)
                 self._switch_on_at[entry.load_id] = now
-                self._ledger.grant(
-                    f"shed:{entry.load_id}",
-                    # Unknown power counts as a full fuse rating until it expires.
-                    dict.fromkeys(entry.phases, float(main_fuse_a) if whole_phase else need_a),
-                    0.0,
-                    0.0,
-                    now,
-                )
+                for pt in self.scope:
+                    pt.ledger.grant(
+                        f"shed:{entry.load_id}",
+                        # Unknown power counts as a full rating until it expires.
+                        dict.fromkeys(entry.phases, float(pt.rating) if whole_phase else need_a),
+                        0.0,
+                        0.0,
+                        now,
+                    )
                 shed_restore_done = True
             else:
                 restore_notes[entry.load_id] = (
@@ -1828,67 +2135,86 @@ class LoadBalancer:
         # below hold while its relief is measured.
         outputs_by_id: dict[str, EVBalancerOutput] = {}
         battery_output: BatteryBalancerOutput | None = None
-        cut_phases: set[int] = set()
+        cut_phases: set[tuple[str, int]] = set()
         any_stale_fallback = False
         any_paused = False
         throttling_keys: set[str] = set()
+        multi_point = len(points) > 1
 
         # Reductions retain give-way order. Every other decision (including
         # resumes, restores and ramps) spends the shared budget in reverse order.
         indexed = list(enumerate(entries))
 
         def needs_relief(entry: BalancerEntry) -> bool:
-            return any(pool_headroom.get(p, main_fuse_a) < 0 for p in entry.phases)
+            # Only points that carry the entry can ask it to give way.
+            return any(
+                pt.pool.get(p, float(pt.rating)) < 0
+                for pt in carriers_of(entry)
+                for p in entry.phases
+            )
+
+        def overloaded_names(entry: BalancerEntry, phases: list[int], reason: str) -> str:
+            """Names of the overloaded points the entry passes (only with several points),
+            left out when the reason already names every one of them."""
+            if not multi_point:
+                return ""
+            names = [
+                pt.label
+                for pt in carriers_of(entry)
+                if any(pt.pool.get(p, float(pt.rating)) < 0 for p in phases)
+                and f"{pt.label} L" not in reason
+            ]
+            return f" [{', '.join(names)}]" if names else ""
 
         reduction_entries = [(i, e) for i, e in indexed if needs_relief(e)]
         increase_entries = [(i, e) for i, e in reversed(indexed) if not needs_relief(e)]
         for idx, entry in reduction_entries + increase_entries:
+            self.scope = carriers_of(entry)
             if isinstance(entry, BatteryBalancerInput):
                 battery_phases = entry.phases or list(BATTERY_PHASES)
+                battery_keys = self._keys(battery_phases)
                 battery_output, relief_a = self._resolve_battery(
                     entry,
                     now,
-                    phase_current,
-                    updated_at,
-                    pool_headroom,
-                    main_fuse_a,
                     resume_blocked=any(has_given_way(e) for e in entries[idx + 1 :]),
-                    hold_for_relief=bool(set(battery_phases) & pending_relief_phases),
+                    hold_for_relief=bool(battery_keys & pending_relief_phases),
                 )
+                if battery_output.reason:
+                    battery_output.reason += overloaded_names(
+                        entry, battery_phases, battery_output.reason
+                    )
                 any_paused = any_paused or battery_output.state == "paused"
                 if battery_output.state == "throttling":
                     throttling_keys.add("battery")
                 if battery_output.urgent:
-                    cut_phases |= set(battery_phases)
-                    pending_relief_phases |= set(battery_phases)
-                    self._blocked_cut_phases |= set(battery_phases)
+                    cut_phases |= battery_keys
+                    pending_relief_phases |= battery_keys
+                    self._blocked_cut_phases |= battery_keys
                 if relief_a > 0:
                     # Fold the relief into the pool (D3) and, since the
                     # inverter reacts with a lag, hold entries below on these
                     # phases until it shows (shed-style, see Risks).
-                    for p in battery_phases:
-                        pool_headroom[p] = pool_headroom.get(p, main_fuse_a) + relief_a
-                    pending_relief_phases |= set(battery_phases)
-                    carried_gate -= set(battery_phases)
+                    self._credit(battery_phases, relief_a)
+                    pending_relief_phases |= battery_keys
+                    carried_gate -= battery_keys
                 ramp = self._ramp_requests.pop("battery", None)
                 if ramp is not None:
                     ramp()
                 continue
             if isinstance(entry, EVBalancerInput):
                 binding_phases = entry.phases or [1, 2, 3]
+                binding_keys = self._keys(binding_phases)
                 resume_blocked = any(has_given_way(e) for e in entries[idx + 1 :])
-                hold_for_relief = bool(set(binding_phases) & pending_relief_phases)
+                hold_for_relief = bool(binding_keys & pending_relief_phases)
                 output, is_stale, is_paused, is_throttling = self._resolve_ev(
                     entry,
                     binding_phases,
                     now,
-                    phase_current,
-                    updated_at,
-                    pool_headroom,
-                    main_fuse_a,
                     resume_blocked=resume_blocked,
                     hold_for_relief=hold_for_relief,
                 )
+                if output.reason:
+                    output.reason += overloaded_names(entry, binding_phases, output.reason)
                 # A charger whose phase set grew (e.g. back from 1-phase to
                 # 3-phase) restarts at its floor on the new phases; the
                 # return counts as a granted increase until it is measured,
@@ -1932,10 +2258,8 @@ class LoadBalancer:
                     entry.return_to_phases
                     and output.target_a is not None
                     and output.target_a >= entry.min_current_a
-                    and not (set(entry.return_to_phases) & self._blocked_cut_phases)
-                    and self._relief_trigger.increase_allowed(
-                        sorted({*binding_phases, *entry.return_to_phases})
-                    )
+                    and not (self._keys(entry.return_to_phases) & self._blocked_cut_phases)
+                    and self._increase_allowed(sorted({*binding_phases, *entry.return_to_phases}))
                     and self.three_phase_fits(
                         entry.return_to_phases,
                         binding_phases,
@@ -1965,39 +2289,51 @@ class LoadBalancer:
                 new_draw = output.target_a or 0
                 if new_draw < setpoint:
                     delta = max(0, previous_draw - new_draw)
-                    for p in binding_phases:
-                        pool_headroom[p] = pool_headroom.get(p, main_fuse_a) + delta
-                    cut_phases |= set(binding_phases)
-                    pending_relief_phases |= set(binding_phases)
-                    self._blocked_cut_phases |= set(binding_phases)
+                    self._credit(binding_phases, delta)
+                    cut_phases |= binding_keys
+                    pending_relief_phases |= binding_keys
+                    self._blocked_cut_phases |= binding_keys
                 elif output.relief_1p_requested:
-                    cut_phases |= set(binding_phases)
+                    cut_phases |= binding_keys
                 continue
 
             # Shed entry
             restore_shed(entry, idx)
             if entry.load_id in self._shed_at or not entry.phases:
                 continue  # already given way (exhausted) / not actionable
-            overloaded = [p for p in entry.phases if pool_headroom.get(p, main_fuse_a) < 0]
-            if overloaded and not ((set(entry.phases) & pending_relief_phases) - carried_gate):
+            overloaded = [p for p in entry.phases if self._pool_min([p]) < 0]
+            shed_keys = self._keys(entry.phases)
+            if overloaded and not ((shed_keys & pending_relief_phases) - carried_gate):
                 self._shed_at[entry.load_id] = now
                 if entry.requested_on is not False:
                     self._active_shedding.add(entry.load_id)
+                    shed_phases = (
+                        self._named_phases(overloaded, self._overloaded)
+                        if multi_point
+                        else str(overloaded)
+                    )
                     self._shed_reason[entry.load_id] = (
-                        f"Shed: phase(s) {overloaded} overloaded, every higher give-way entry exhausted"
+                        f"Shed: phase(s) {shed_phases} overloaded, every higher give-way "
+                        "entry exhausted"
                     )
                 else:
                     self._shed_reason[entry.load_id] = "Planned off"
                 self._ledger.clear(f"shed:{entry.load_id}")
-                pending_relief_phases |= set(entry.phases)
-                carried_gate -= set(entry.phases)
-                cut_phases |= set(entry.phases)
-                self._blocked_cut_phases |= set(entry.phases)
+                pending_relief_phases |= shed_keys
+                carried_gate -= shed_keys
+                cut_phases |= shed_keys
+                self._blocked_cut_phases |= shed_keys
+        self.scope = list(points)
 
-        for p in cut_phases & overloaded_phases:
-            self._awaiting[p] = now
+        for point_id, p in cut_phases & overloaded_keys:
+            pt = self._point(point_id)
+            if pt is None:
+                continue
+            pt.awaiting[p] = now
             targets: dict[str, float] = {}
             for entry in entries:
+                if pt not in carriers_of(entry):
+                    continue
                 if isinstance(entry, BatteryBalancerInput) and battery_output is not None:
                     if p in entry.phases and battery_output.cap_w < entry.applied_cap_w:
                         targets["battery"] = battery_output.cap_w
@@ -2005,8 +2341,8 @@ class LoadBalancer:
                     out = outputs_by_id[entry.charger_id]
                     if p in entry.phases and (out.target_a or 0) < (entry.current_setpoint_a or 0):
                         targets[f"charger:{entry.charger_id}"] = float(out.target_a or 0)
-            self._awaiting_targets[p] = targets
-            self._awaiting_baseline[p] = {key: measured.get(key) for key in targets}
+            pt.awaiting_targets[p] = targets
+            pt.awaiting_baseline[p] = {key: measured.get(key) for key in targets}
 
         ev_inputs = [e for e in entries if isinstance(e, EVBalancerInput)]
         ev_outputs = [outputs_by_id[e.charger_id] for e in ev_inputs]
@@ -2052,30 +2388,83 @@ class LoadBalancer:
         else:
             state = "idle"
 
-        heat_note = ", ".join(f"L{p} {self._fuse_model.heat(p) * 100:.0f}%" for p in (1, 2, 3))
-        reasons.append(f"Fuse heat: {heat_note}; safety {self._fuse_model.safety_percent:g}%")
+        point_statuses = [
+            self._point_status(pt, now, entries, pending_relief_phases) for pt in points
+        ]
+        worst = max(
+            point_statuses,
+            key=lambda ps: (
+                ps.relief_active,
+                max(ps.phase_heat_percent.values(), default=0.0)
+                / (ps.fuse_safety_percent or 100.0),
+            ),
+        )
+        worst.worst = True
+        if multi_point:
+            reasons.append(
+                "Fuse heat — "
+                + "; ".join(
+                    f"{pt.label}: "
+                    + ", ".join(f"L{p} {pt.model.heat(p) * 100:.0f}%" for p in (1, 2, 3))
+                    + f", safety {pt.model.safety_percent:g}%"
+                    for pt in points
+                )
+            )
+        else:
+            model = points[0].model
+            heat_note = ", ".join(f"L{p} {model.heat(p) * 100:.0f}%" for p in (1, 2, 3))
+            reasons.append(f"Fuse heat: {heat_note}; safety {model.safety_percent:g}%")
+        first = point_statuses[0]
         status = LoadBalancerStatus(
             enabled=True,
             state=state,
             reason="; ".join(reasons) or "Within limits",
-            main_fuse_a=main_fuse_a,
-            phase_current_a=dict(phase_current),
-            phase_headroom_a=headroom,
+            main_fuse_a=first.rating_a,
+            phase_current_a=dict(first.phase_current_a),
+            phase_headroom_a=dict(first.phase_headroom_a),
             ev_outputs=ev_outputs,
             shed_outputs=shed_outputs,
             battery_output=battery_output,
-            phase_heat_percent={p: self._fuse_model.heat(p) * 100 for p in (1, 2, 3)},
-            fuse_safety_percent=self._fuse_model.safety_percent,
-            phase_heat_state={
-                p: self._fuse_model.heat_state(p)
-                if self._relief_trigger is self._fuse_model
-                else "unavailable"
-                for p in (1, 2, 3)
-            },
-            heat_sampled_at=now.isoformat() if self._relief_trigger is self._fuse_model else None,
+            phase_heat_percent=dict(first.phase_heat_percent),
+            fuse_safety_percent=first.fuse_safety_percent,
+            phase_heat_state=dict(first.phase_heat_state),
+            heat_sampled_at=first.heat_sampled_at,
+            points=point_statuses,
+            worst_point=worst.id,
         )
-        self._record(now, entries, status, phase_current, updated_at, pending_relief_phases)
+        self._record(now, entries, status, pending_relief_phases)
         return status
+
+    def _point_status(
+        self,
+        pt: _Point,
+        now: datetime,
+        entries: list[BalancerEntry],
+        gated: set[tuple[str, int]],
+    ) -> PointStatus:
+        """Per-point status: readings, headroom, heat, relief and carried devices."""
+        built_in = pt.trigger is pt.model
+        relief_a = max((r.amount_a for r in pt.relief.values()), default=0.0)
+        stale_phases = [p for p in (1, 2, 3) if pt.stale(p, now, self.config.sensor_stale_after_s)]
+        return PointStatus(
+            id=pt.id,
+            name=pt.cfg.name or pt.id,
+            position=pt.cfg.position,
+            rating_a=pt.cfg.rating_a,
+            phase_current_a=dict(pt.current),
+            phase_headroom_a=dict(pt.headroom),
+            phase_heat_percent={p: pt.model.heat(p) * 100 for p in (1, 2, 3)},
+            phase_heat_state={
+                p: pt.model.heat_state(p) if built_in else "unavailable" for p in (1, 2, 3)
+            },
+            fuse_safety_percent=pt.model.safety_percent,
+            heat_sampled_at=now.isoformat() if built_in else None,
+            relief_a=relief_a,
+            relief_active=any(r.amount_a > 0 or r.urgent for r in pt.relief.values()),
+            stale=bool(stale_phases),
+            stale_phases=stale_phases,
+            carries=[key for e in entries if pt.cfg.carries(key := entry_device_key(e))],
+        )
 
     # --- Observability (D14) ------------------------------------------------
 
@@ -2084,9 +2473,7 @@ class LoadBalancer:
         now: datetime,
         entries: list[BalancerEntry],
         status: LoadBalancerStatus,
-        phase_current: dict[int, float],
-        updated_at: dict[int, datetime],
-        gated: set[int],
+        gated: set[tuple[str, int]],
     ) -> None:
         """Log decision changes (not unchanged ticks) and trace the tick."""
         ev_by_id = {o.charger_id: o for o in status.ev_outputs}
@@ -2149,29 +2536,44 @@ class LoadBalancer:
             if key not in seen:
                 del self._last_decisions[key]
 
+        first = self.points[0]
         self.trace.add(
             {
                 "t": now.isoformat(),
                 "state": status.state,
+                # The top-level per-phase fields mirror the first point;
+                # `points` carries every point.
                 "heat_percent": status.phase_heat_percent,
                 "heat_state": status.phase_heat_state,
                 "heat_sampled_at": status.heat_sampled_at,
                 "safety_percent": status.fuse_safety_percent,
-                "raw_a": {str(p): round(v, 2) for p, v in phase_current.items()},
-                "avg_a": {
-                    str(p): None
-                    if (avg := self.averaged_current_a(p, now)) is None
-                    else round(avg, 2)
-                    for p in (1, 2, 3)
+                "raw_a": {str(p): round(v, 2) for p, v in first.current.items()},
+                "avg_a": self._trace_avg(first, now),
+                "age_s": self._trace_age(first, now),
+                "relief_a": {str(p): round(r.amount_a, 2) for p, r in first.relief.items()},
+                "points": {
+                    pt.id: {
+                        "raw_a": {str(p): round(v, 2) for p, v in pt.current.items()},
+                        "avg_a": self._trace_avg(pt, now),
+                        "age_s": self._trace_age(pt, now),
+                        "relief_a": {str(p): round(r.amount_a, 2) for p, r in pt.relief.items()},
+                    }
+                    for pt in self.points
                 },
-                "age_s": {
-                    str(p): round((now - ts).total_seconds(), 1) for p, ts in updated_at.items()
-                },
-                "relief_a": {str(p): round(r.amount_a, 2) for p, r in self._relief.items()},
-                "gated_phases": sorted(gated),
+                "gated_phases": sorted({p for _, p in gated}),
                 "entries": snapshot_entries,
                 "shed": sorted(self._shed_at),
                 "actively_shedding": sorted(self._active_shedding),
                 "ledger": self._ledger.snapshot(),
             }
         )
+
+    def _trace_avg(self, pt: _Point, now: datetime) -> dict[str, float | None]:
+        return {
+            str(p): None if (avg := self._avg(pt, p, now)) is None else round(avg, 2)
+            for p in (1, 2, 3)
+        }
+
+    @staticmethod
+    def _trace_age(pt: _Point, now: datetime) -> dict[str, float]:
+        return {str(p): round((now - ts).total_seconds(), 1) for p, ts in pt.updated_at.items()}
