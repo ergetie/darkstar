@@ -43,9 +43,33 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🐛 Fixes
 
+#### [Executor] Min SoC 0% Becomes A 50% Discharge Floor
+
+**Goal:** A planned SoC target of 0% reaches the executor as 0%, not 50%.
+
+**Notes:** GitHub #6 (Sungrow, min_soc_percent 0). `executor/engine.py:2867` reads `int(slot_data.get("soc_target_percent", ...) or 50)`; 0 is falsy, so discharge slots (target = min_soc 0) get 50. Once live SoC ≤ 50, `executor/controller.py:293` switches discharge slots to idle (max discharge 10 W). Confirmed in the reporter's bundle (2026-11-27: discharge down to 50.5%, then idle every minute while the plan said 3–3.9 kW discharge, `execution_log.planned_soc_target` = 50). Affects every inverter with min SoC 0%; present since 6a9f2c44 (Dec 2025). Same `or 50` pattern on `soc_projected` (lines 2868-2870). Fix: default only when the value is missing/None, keep a real 0; test a 0% target slot. Workaround given to reporter: min SoC 1%. Refs #6.
+
+#### [Planner/Executor] Block Battery Discharge While the Water Heater Heats
+
+**Goal:** The water heater must never run on battery power, the same as the EV.
+
+**Notes:** Found 2026-12-08: the EV has a planner grid-only rule (`kepler.py` ~709, EV energy ≤ grid import + PV) and discharge blocking while a plugged charger charges (`kepler.py` ~713-719, executor source isolation in `per-device-ev-scheduling`). The water heater has neither: no planner constraint and no executor block were found. Add the same treatment for water heaters (planned and detected heating), mirroring the EV rules.
+
 ---
 
 ## 🔧 Improvements
+
+#### [Planner] Upgrade PuLP 3.3.2 → 4.x
+
+**Goal:** Move the Kepler solver to PuLP 4.x (4.3.1 latest, 4.0 released Oct 2026) and drop the deprecated 3.x API.
+
+**Notes:** PuLP 3.3.2 emits 4.0-compat DeprecationWarnings: `LpVariable.dicts` (29 uses in `planner/solver/kepler.py`, use `prob.add_variable_dicts`) and dict-style `LpProblem.constraints` access (`tests/planner/test_water_partial_slot_credit.py`). Before upgrading, check the 4.x changelog for breaking changes and whether the bundled CBC version changes; compare plans and solve times on archived prod inputs (`data/plan_archive`) old vs new. Adds/changes a dependency, so it needs the user's OK.
+
+#### [Planner/Executor] House Load on Battery While the EV Charges
+
+**Goal:** In expensive slots where the EV must charge, let the battery cover the house base load (never the EV), cutting cost and freeing grid room for the EV.
+
+**Notes:** Raised 2026-12-08. Today any live-plugged charger that charges blocks battery discharge completely, for the house too (`kepler.py` ~713-719, "source isolation" in `per-device-ev-scheduling`), because the inverter cannot tell EV from house and any discharge would partly feed the EV. Needs: the planner to allow discharge up to the house load (excluding EV) in EV slots, keeping EV energy ≤ grid import + PV; the executor to cap discharge at measured house load minus measured EV power, re-checked every tick, falling back to the full block when EV power is unknown or stale. Separate from `fuse-protection-points`.
 
 ---
 
@@ -84,3 +108,9 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 **Goal:** Let a user connect a tank temperature sensor so the planner heats to a target temperature and learns the hot-water usage pattern instead of heating to maximum every time.
 
 **Notes:** Suggested on Discord 2026-10-01 (only one known user has a tank sensor). Design sketch 2026-11-23: model the tank as a thermal battery (stored energy = volume x 4.19 x (T - T_cold), linear standby loss k x (T - T_room), min/max temperature, separate legionella rule, sensor temperature as start state), keeping today's quota model as fallback without a sensor. Needs a per-slot hot-water draw forecast learned from temperature drops. Deferred: small gain on typical tanks (150 L stores ~6 kWh over 45-80 C) and no sensor data to validate. Revisit when several users have tank sensors or sensor history is available for a backtest.
+
+#### [Planner] Elstöd Refund-Aware Planning
+
+**Goal:** When a Swedish electricity support pays a per-kWh refund on all grid imports, let the planner count it so buy-cheap/sell-high trades that only pay with the refund are taken.
+
+**Notes:** Raised on Discord 2026-12-07 (Jonas A). The Oct–Dec 2026 support pays 0.9 × (monthly average spot − 1.50 kr) per kWh imported (gross import, max 5,000 kWh/month), known only after the month ends. Flat across hours, so it never changes charge timing, only the buy-vs-sell trade-off. Design if built: opt-in, the planner computes a safe minimum refund each run from month-to-date spot + tomorrow + the p10 price forecast for the next days, then 0 kr for the rest of the month, and subtracts it (after VAT) from import prices in that month only. November 2026 replay (own simplified MILP, not Kepler; prod SE4 data; scripts in `scratch/elstod/`, git-ignored): with the 34 kWh battery the gain was about 19 kr/month with p10 and 93 kr at most with perfect knowledge; with 68 kWh about 149 kr and 308 kr at most. Unsafe guesses: "lowest day average so far" overestimated the refund on days 1–11. Deferred 2026-12-08: support ends with December 2026. The 2027 budget deal sets aside 2 bn kr for the first half of 2027 as a backup, reportedly following the Jan–Feb 2026 model (fixed öre/kWh set afterwards, e.g. 29 öre in SE4), which is too small to matter. Revisit when the 2027 rules are final, and build only if they use a monthly price threshold like the 2026 one.
