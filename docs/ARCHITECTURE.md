@@ -712,6 +712,9 @@ The frontend prioritizes Critical Data (Execution-blocking) over Deferred Data (
 Eliminates polling overhead by pushing updates only when state changes.
 - **Protocol**: `schedule_updated` event emitted by `PlannerService`.
 - **Flow**: Planner completes → `await cache.invalidate()` → `await ws_manager.emit()` → Frontend targeted refresh.
+- **Live values**: `live_metrics` carries only what changed; `backend/events.py` merges it into a cache. The cache is replayed on connect and when a view starts listening (`request_snapshot`), so a late listener never waits for the next change.
+- **Phase currents**: `backend/ha_socket.py` pushes `fuse_phases` when a protection point's phase sensor changes, using the executor's own conversion (`executor/phase_readings.py`). Heat and balancer decisions stay on the executor tick.
+- **Staleness**: the age of balancer data is measured on the server clock (`server_now`), never the browser's. A stale feed is refetched over REST while the socket is connected.
 
 ---
 

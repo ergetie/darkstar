@@ -74,7 +74,15 @@ describe('computeConduitGraph', () => {
             tone: 'battery',
             isVertical: false,
         })
-        expect(graph.flowRoutes[0].pathD).toContain('Q ')
+        expect(graph.flowRoutes[0].pathD).not.toContain('Q ')
+        // 45 degree chamfers: every diagonal segment moves equally in x and y
+        const pts = [...graph.flowRoutes[0].pathD.matchAll(/[ML] ([\d.]+) ([\d.]+)/g)].map((m) => [+m[1], +m[2]])
+        const diagonals = pts.slice(1).filter(([x, y], i) => x !== pts[i][0] && y !== pts[i][1])
+        expect(diagonals.length).toBeGreaterThan(0)
+        diagonals.forEach(([x, y]) => {
+            const [px, py] = pts[pts.indexOf(pts.find((q, j) => j > 0 && q[0] === x && q[1] === y)!) - 1]
+            expect(Math.abs(x - px)).toBeCloseTo(Math.abs(y - py))
+        })
         expect(graph.flowRoutes[0].pathD).toContain(`M ${layout.byId['battery'].cx} ${layout.row1Bottom}`)
         expect(graph.flowRoutes[0].pathD).toContain(`L ${layout.byId['house'].cx} ${layout.row2Top}`)
         expect(Array.from(graph.activeNodeIds)).toEqual(['battery', 'house'])
@@ -122,7 +130,9 @@ describe('computeConduitGraph', () => {
             isVertical: true,
             pathD: `M ${layout.byId['solar'].cx} ${layout.row1Bottom} L ${layout.byId['solar'].cx} ${layout.row2Top}`,
         })
-        expect(graph.conduitsByTone.solar).toContain(`L ${layout.byId['solar'].cx} ${layout.busY + layout.cornerR}`)
+        const sx = layout.byId['solar'].cx
+        expect(graph.conduitsByTone.solar).toContain(`M ${sx} ${layout.row1Bottom} L ${sx} ${layout.busY}`)
+        expect(graph.conduitsByTone.solar).toContain(`M ${sx} ${layout.busY} L ${sx} ${layout.row2Top}`)
     })
 
     it('cancels equal opposing horizontal flows via Kirchhoff net flow and preserves direct vertical FlowRoutes', () => {
@@ -163,7 +173,7 @@ describe('computeLedBar', () => {
 
         const idle52 = computeLedBar('battery', { ...baseData, battery: { kw: 0, soc: 52 } })
         expect(idle52.litCells).toBe(8)
-        expect(idle52.dimmed).toBe(true)
+        expect(idle52.dimmed).toBe(false)
 
         const empty = computeLedBar('battery', { ...baseData, battery: { kw: 0, soc: 0 } })
         expect(empty.litCells).toBe(0)
@@ -322,3 +332,127 @@ describe('deriveModuleDisplay', () => {
         })
     })
 })
+
+for (const width of [920, 460, 320]) {
+    describe(`conduit junctions at ${width} px`, () => {
+        const layout = computePowerFlowLayout(width, ['solar', 'battery', 'grid'], ['house', 'water', 'ev'])
+        const top = ['solar', 'battery', 'grid']
+        const bot = ['house', 'water', 'ev']
+        type Pair = { src: string; load: string; kw: number }
+        const graphOf = (pairs: Pair[]) =>
+            computeConduitGraph(
+                pairs.map((p) => ({ src: { id: p.src, kw: p.kw }, load: { id: p.load, kw: p.kw }, kw: p.kw })),
+                top,
+                bot,
+                layout,
+            )
+
+        type Pt = [number, number]
+        const subpaths = (g: ReturnType<typeof graphOf>): Pt[][] =>
+            Object.values(g.conduitsByTone).flatMap((d) =>
+                d!
+                    .split(/(?=M )/)
+                    .filter(Boolean)
+                    .map((sub) => [...sub.matchAll(/[ML] (-?[\d.]+) (-?[\d.]+)/g)].map((m) => [+m[1], +m[2]] as Pt)),
+            )
+        const same = (a: Pt, b: Pt) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6
+
+        /** Every subpath end that is not at a module edge must coincide with an end of another subpath. */
+        const expectNoGaps = (g: ReturnType<typeof graphOf>) => {
+            const paths = subpaths(g)
+            const ends: { pt: Pt; owner: number }[] = []
+            paths.forEach((pts, owner) => {
+                ends.push({ pt: pts[0], owner }, { pt: pts[pts.length - 1], owner })
+            })
+            for (const e of ends) {
+                if (e.pt[1] === layout.row1Bottom || e.pt[1] === layout.row2Top) continue
+                const mates = ends.filter((o) => o.owner !== e.owner && same(o.pt, e.pt))
+                expect(mates.length, `dangling end at ${e.pt.join(',')}`).toBeGreaterThan(0)
+            }
+        }
+
+        const hasDiagonal = (g: ReturnType<typeof graphOf>) =>
+            subpaths(g).some((pts) => pts.slice(1).some((p, i) => p[0] !== pts[i][0] && p[1] !== pts[i][1]))
+
+        const scenarios: Record<string, Pair[]> = {
+            'battery and grid both feed the house (left)': [
+                { src: 'battery', load: 'house', kw: 1.5 },
+                { src: 'grid', load: 'house', kw: 2.5 },
+            ],
+            'battery (centre) feeds the house (left) and exports to grid (right)': [
+                { src: 'battery', load: 'house', kw: 1.5 },
+                { src: 'battery', load: 'grid', kw: 2 },
+            ],
+            'solar (left) feeds battery (centre) and grid (right)': [
+                { src: 'solar', load: 'battery', kw: 2.2 },
+                { src: 'solar', load: 'grid', kw: 1.8 },
+            ],
+            'grid (right) feeds house (left) and ev (right)': [
+                { src: 'grid', load: 'house', kw: 2 },
+                { src: 'grid', load: 'ev', kw: 3 },
+            ],
+            'several sources feed several loads': [
+                { src: 'solar', load: 'water', kw: 1 },
+                { src: 'battery', load: 'house', kw: 2 },
+                { src: 'grid', load: 'ev', kw: 3 },
+                { src: 'grid', load: 'house', kw: 1 },
+            ],
+            'centre source feeds a centre load': [{ src: 'battery', load: 'water', kw: 2 }],
+            'right source feeds a left load': [{ src: 'grid', load: 'house', kw: 2 }],
+            'left source feeds a right load': [{ src: 'solar', load: 'ev', kw: 2 }],
+        }
+
+        for (const [name, pairs] of Object.entries(scenarios)) {
+            it(`joins every conduit at the exact junction: ${name}`, () => {
+                expectNoGaps(graphOf(pairs))
+            })
+        }
+
+        it('draws a plain T, with no chamfer, where a stem feeds both directions', () => {
+            const g = graphOf(scenarios['battery (centre) feeds the house (left) and exports to grid (right)'])
+            const bx = layout.byId['battery'].cx
+            const stem = subpaths(g).filter((pts) => pts.some(([x, y]) => x === bx && y === layout.row1Bottom))
+            expect(stem).toHaveLength(1)
+            expect(stem[0][stem[0].length - 1]).toEqual([bx, layout.busY])
+            // the only corners left are the single-turn ones at the house and grid stems
+            const diagonalsAtBattery = subpaths(g).filter((pts) =>
+                pts.some(
+                    ([x, y], i) =>
+                        i > 0 &&
+                        Math.abs(x - bx) <= layout.cornerR &&
+                        x !== pts[i - 1][0] &&
+                        y !== pts[i - 1][1] &&
+                        Math.abs(pts[i - 1][0] - bx) <= layout.cornerR,
+                ),
+            )
+            expect(diagonalsAtBattery).toHaveLength(0)
+        })
+
+        it('keeps the route markers square at a T-junction and chamfered at a single corner', () => {
+            const t = graphOf(scenarios['battery (centre) feeds the house (left) and exports to grid (right)'])
+            const bx = layout.byId['battery'].cx
+            const toHouse = t.flowRoutes.find((r) => r.loadId === 'house')!
+            expect(toHouse.pathD).toContain(`L ${bx} ${layout.busY} L `)
+
+            const single = graphOf([{ src: 'battery', load: 'house', kw: 2 }])
+            const route = single.flowRoutes[0].pathD
+            expect(route).not.toContain(`L ${bx} ${layout.busY} L `)
+        })
+
+        it('reports active stems and chamfered corners so the idle rail can step aside', () => {
+            const single = graphOf([{ src: 'battery', load: 'house', kw: 2 }])
+            const bx = layout.byId['battery'].cx
+            const hx = layout.byId['house'].cx
+            expect(single.activeStems).toEqual(new Set([`top:${bx}`, `bot:${hx}`]))
+            expect(single.cornerXs).toEqual(new Set([bx, hx]))
+            expect(single.chamfer).toBeGreaterThan(0)
+            const t = graphOf(scenarios['battery (centre) feeds the house (left) and exports to grid (right)'])
+            expect(t.cornerXs.has(bx)).toBe(false)
+        })
+
+        it('chamfers a lone corner at 45 degrees', () => {
+            expect(hasDiagonal(graphOf([{ src: 'battery', load: 'house', kw: 2 }]))).toBe(true)
+            expect(hasDiagonal(graphOf([{ src: 'battery', load: 'water', kw: 2 }]))).toBe(false)
+        })
+    })
+}

@@ -36,7 +36,7 @@ vi.mock('socket.io-client', () => {
 })
 
 import { getSocket } from './socket'
-import { useSocketStatus } from './hooks'
+import { useSocket, useSocketStatus } from './hooks'
 
 describe('useSocketStatus', () => {
     beforeEach(() => {
@@ -127,5 +127,68 @@ describe('useSocketStatus', () => {
             vi.advanceTimersByTime(10_000)
         })
         expect(result.current).toBe('connected')
+    })
+})
+
+describe('useSocket snapshot on subscribe', () => {
+    const snapshotRequests = () => {
+        const requests: unknown[] = []
+        getSocket().on('request_snapshot', (payload: unknown) => requests.push(payload))
+        return requests
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        ;(getSocket() as unknown as { connected: boolean }).connected = true
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('asks for the current state when a live_metrics listener starts late', () => {
+        const requests = snapshotRequests()
+        renderHook(() => useSocket('live_metrics', () => undefined))
+        expect(requests).toHaveLength(0) // coalesced, not sent synchronously
+
+        act(() => {
+            vi.advanceTimersByTime(60)
+        })
+        expect(requests).toEqual([{ events: ['live_metrics'] }])
+    })
+
+    it('merges listeners that mount together into one request', () => {
+        const requests = snapshotRequests()
+        renderHook(() => {
+            useSocket('live_metrics', () => undefined)
+            useSocket('live_metrics', () => undefined)
+            useSocket('executor_status', () => undefined)
+            useSocket('executor_status', () => undefined)
+        })
+        act(() => {
+            vi.advanceTimersByTime(60)
+        })
+
+        expect(requests).toHaveLength(1)
+        expect((requests[0] as { events: string[] }).events.sort()).toEqual(['executor_status', 'live_metrics'])
+    })
+
+    it('does not ask for events the server cannot replay', () => {
+        const requests = snapshotRequests()
+        renderHook(() => useSocket('schedule_updated', () => undefined))
+        act(() => {
+            vi.advanceTimersByTime(60)
+        })
+        expect(requests).toHaveLength(0)
+    })
+
+    it('leaves a not-yet-connected socket to the server connect snapshot', () => {
+        ;(getSocket() as unknown as { connected: boolean }).connected = false
+        const requests = snapshotRequests()
+        renderHook(() => useSocket('live_metrics', () => undefined))
+        act(() => {
+            vi.advanceTimersByTime(60)
+        })
+        expect(requests).toHaveLength(0)
     })
 })

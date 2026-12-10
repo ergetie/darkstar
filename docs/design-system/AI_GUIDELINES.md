@@ -21,8 +21,10 @@
 | **Peak** (Pink)               | `--color-peak`                                | Peak pricing periods                                                                                                                                                                                                                                                                                                                            |
 | **Night** (Cyan)              | `--color-night`                               | Night/off-peak periods                                                                                                                                                                                                                                                                                                                          |
 | **AI** (Violet)               | `--color-ai`                                  | AI/smart features, automation                                                                                                                                                                                                                                                                                                                   |
-| **Radar mint / gold / coral** | `--color-radar-{mint,gold,coral}` and `-halo` | Fuse radar only (see "Fuse Radar"). Core = lines and text, halo = glow and fills. Tailwind: `text-radar-mint`, `bg-radar-gold/10`, `text-radar-coral-halo`. Dark: mint `#64e8b2`/`#2dd4a0`, gold `#fae06b`/`#f2b938`, coral `#ff834d`/`#ff5722`; light mode uses darker variants for contrast                                                   |
-| **Phase L1 / L2 / L3**        | `--color-phase-{l1,l2,l3}`                    | Phase identity: cyan, violet, pink. Used for every L1/L2/L3 label (radar spoke labels on Dashboard and Executor, chart lines, end-of-line values, heat strip row labels, tooltips) and never for status. Tailwind: `text-phase-l1`. Dark: `#38bdf8` `#c084fc` `#f472b6`; light mode uses `#0369a1` `#7e22ce` `#be185d` (AA on the light canvas) |
+| **Radar mint / gold / coral** | `--color-radar-{mint,gold,coral}` and `-halo` | Fuse heat and balancer state: state badge, reason line, heat strips, device lanes and give-way chips. Core = lines and text, halo = glow and fills. Tailwind: `text-radar-mint`, `bg-radar-gold/10`, `text-radar-coral-halo`. Dark: mint `#64e8b2`/`#2dd4a0`, gold `#fae06b`/`#f2b938`, coral `#ff834d`/`#ff5722`; light mode uses darker variants for contrast                                                   |
+| **Phase L1 / L2 / L3**        | `--color-phase-{l1,l2,l3}`                    | Phase identity: cyan, violet, pink. Used in the history charts (lines, end-of-line values, heat strip row labels, tooltips), never for status and not in the LED telemetry. Tailwind: `text-phase-l1`. Dark: `#38bdf8` `#c084fc` `#f472b6`; light mode uses `#0369a1` `#7e22ce` `#be185d` (AA on the light canvas) |
+| **Fuse LED telemetry** | `--color-lb-*` | Protection point view only: `led`, `cell-off`, `threshold`, `zone`, `hazard`, `hazard-ink`, `track`, `bracket`, `tick`. Tailwind: `bg-lb-led` etc. |
+| **Power flow** | `--color-pf-*` | Power-flow card only: node colours with `-dim` (unlit cells), idle tones, `bus` (idle lines), `gridline` (backdrop grid) |
 
 ### Surface Colors (Different per Theme)
 
@@ -194,38 +196,44 @@ Canvas charts cannot use Tailwind classes. Read colours from the tokens at draw 
 
 The Executor Load Balancer panel draws per-point history with hand-written SVG, not Chart.js (`components/PointHistoryChart.tsx` for phase current and heat, `components/DeviceLanes.tsx` for device actions; layout in "Executor Load Balancer Panel" below, showcase in `/design-system`). They follow these rules:
 
-- Phases L1, L2 and L3 use the identity tokens `--color-phase-l1`, `-l2`, `-l3` (`text-phase-l1` etc.; sky, violet and pink in dark mode, deeper shades in light mode), the same on the radar labels, chart lines, live values, heat strip rows and the tooltip. Never reuse status colours (mint, gold, coral) for a phase.
+- Phases L1, L2 and L3 use the identity tokens `--color-phase-l1`, `-l2`, `-l3` (`text-phase-l1` etc.; sky, violet and pink in dark mode, deeper shades in light mode), the same on the chart lines, live values, heat strip rows and the tooltip. Never reuse status colours (mint, gold, coral) for a phase.
 - Status is shown by zones, not line colour: the rating is a solid reference, the ramp-up target a dashed `muted` line labelled with its value, and the point's action level is labelled "act N%" on the heat strip.
 - Relief is a shaded span labelled "RELIEF −X A", not a legend entry. Consecutive relief minutes merge into one span.
 - Missing readings are gaps: lines break and never drop to zero; hatched "NO DATA" spans mark them. A range with no samples shows "No history recorded yet for this range" instead of empty axes.
 - Glow only in dark mode (`.radar-glow`), 24 h times in the configured timezone, SVG ids via `useId`, and no animation.
 
-### Fuse Radar
+### Power Flow Card
 
-Tri-phase radar per protection point (`components/FuseRadar.tsx`, helpers in `lib/fuseRadar.ts`, showcase in `/design-system`). One radar per point, `viewBox` 186×170, centre (93,100):
+`components/PowerFlowCard.tsx` (geometry in `lib/powerFlowGeometry.ts`, type sizes in `lib/powerFlowType.ts`, backdrop in `PowerFlowGrid.tsx`, showcase in `/design-system`):
 
-- Rings at 50 % (faint), the ramp-up target (dashed, `target_margin_percent`, 85 % default) and the fuse rating (solid); 15° ticks. Spokes L1 top, L2 150°, L3 30°. A vertex sits at `amps / rating × R100`, clamped to 0.08–1.16.
-- The triangle has per-edge gradients and a clipped, tinted interior. Around each spoke a heat arc (r = 63, ±44° × heat %) with 80 % ticks; heat 0 shows only the empty track.
-- Load colour: mint below the ramp-up target, gold up to the rating, coral above it. Heat colour: mint below 40 %, gold from 40 %, coral at the point's own intervention percent (`fuse_safety_percent`). Short blend bands between tones; stale readings turn grey.
-- Colours come from the radar tokens only (`rgb(var(--color-radar-…))`, mixed with `color-mix` in `style`, never hardcoded hex). Glow is three layers (wide blur σ 6.5 at .36, tight blur σ 2 at .52, sharp core) and the blur layers (`.radar-glow`) exist only in dark mode; light mode draws the sharp core only. There is no white pinpoint on the vertices.
-- Filter and gradient ids use `useId`, so several radars can share a page.
-- Below the radar a callout names the worst phase: "L2 · 6.5 A FREE", "L2 · +1.5 A OVER · HEAT 50%" or "L2 · HEAT 45%". An overload is information, not an alarm; the header badge only says RELIEVING while the balancer intervenes (NOMINAL, WATCHING HEAT, RELIEVING, STALE, OFF).
-- Dashboard (`LoadBalancerCompactView`): header, radars side by side (2×2 for three or four points), callouts and device chips; cut, paused or shed devices are gold ("Tesla · 16→10 A"). Executor: see "Executor Load Balancer Panel" below.
-- Spoke labels L1, L2, L3 use the phase identity colours; thresholds (ring, load and heat colours) always come from props (`target_margin_percent`, the point's `fuse_safety_percent`), the `DEFAULT_*` constants are only fallbacks. While readings are stale the radar is grey and its amps read "—" (`hideAmps`), and the callout says READINGS STALE.
-- Every radar has an `aria-label` with its amps and heat; the SVG has no animation.
+- Two rows of nodes in C-shaped brackets around one central bus. Layout positions are whole pixels, so the grid, the "+" marks and the idle lines coincide at every width.
+- One backdrop grid (Flow tab only), all lines equally faint, "+" marks on the bus at each column centre and midway. Idle lines must stay clearly stronger than the grid.
+- Single corners are 45° chamfers, a line reached from both sides is a plain T. Chevrons show the flow direction. A node above 0.05 kW is active and always has a drawn line.
+- Glow is ambient and dark mode only: a crisp core, a tight blurred glow, a very faint wide wash, and a faint halo behind active nodes. The values are named constants (`CONDUIT_GLOW`, `CONDUIT_HALO`, `NODE_GLOW`).
+- The right value (SoC, kWh) has the kW value's size and shrinks only when both do not fit. The status line has the title's size.
+- Idle nodes are grey, but the SoC of the battery and of a connected EV stays in full colour. Unlit LED cells stay visible.
+
+### Fuse LED Telemetry
+
+One section per protection point (`components/FuseTelemetry.tsx`, helpers in `lib/fuseTelemetry.ts`), shared by the Dashboard tab and the Executor panel:
+
+- Header: name, rating and a badge: STALE, `HEAT N%` (hazard stripes, only from the point's `fuse_safety_percent`), OVER RATING (amber, above the rating with a cooler fuse) or OK. Being over the rating for a short time is information, not an alarm.
+- A row per phase: a 20-cell bar, amps and heat. Cells 1–14 are 0–100 % of the rating, cell 15 marks the rating, the rest is the overload zone to about 142 %. A small tick marks the ramp-up target. The thin track under the bar is heat.
+- Stale readings: unlit cells and muted amps. LED glow only in dark mode (`.pf-led-lit`).
+- Dashboard (`LoadBalancerCompactView`): the state chip (`FuseStatusChip`: NOMINAL, WATCHING HEAT, RELIEVING, STALE, OFF) sits in the tab row, then the points (2×2 for three or four), device chips (amber when cut, a green dot when running) and a Details link. No title and no headline number. Both tabs keep the same height.
 
 ### Executor Load Balancer Panel
 
 `components/LoadBalancerPanel.tsx` (data in `LoadBalancerStatusCard`, pure helpers in `lib/loadBalancerPanel.ts`, fixtures and all states in `/design-system`). Order: header (LOAD BALANCER, state badge, "updated Xs ago · tick N s" chip), reason line, one row per protection point (up to 4), device action lanes, give-way strip.
 
 - **Header and reason**: the badge is OFF, STALE, RELIEVING, WATCHING HEAT or NOMINAL from the real state. The reason line (`reasonLine`) is built only from status data: worst point and phase, the devices being limited with their cut, heat with trend and action level. Never write text the data does not support.
-- **Point row**: radar column 200 px, a 40 px gap and a thin divider, then the chart column (stacked under the radar below 640 px). Chart header: badges (RELIEVING −X A from `relief_a`, WORST when several points, STALE · L<n> NO UPDATE <age>, else OK), the position (GRID FUSE, HOUSE FUSE, UNSPECIFIED) and "CARRIES …". The 1H / 6H / 24H selector appears once, in the first row, and drives all rows and the lanes.
+- **Point row**: LED telemetry (two fifths), a 40 px gap and a thin divider, then the chart column (three fifths; stacked under the telemetry below 640 px). Chart header: a WORST marker when several points, the position (GRID FUSE, HOUSE FUSE, UNSPECIFIED) and "CARRIES …". The 1H / 6H / 24H selector appears once, in the first row, and drives all rows and the lanes.
 - **History chart** (`PointHistoryChart`, SVG, ids via `useId`, 1:1 text scale from the measured width): phase identity colours for lines; the status is shown by zones, never by line colour: a coral tint above the rating, a faint gold band between the ramp-up target (dashed, `target_margin_percent`) and the rating, and a coral glow (dark mode only, `.radar-glow`) on segments over the rating. A faint band spans average to peak per phase (the history keeps the per-minute peak). Relief periods are shaded and labelled "RELIEF −X A" (`relief_max_a`); missing or stale samples are hatched "NO DATA" gaps that break the lines. Live values sit at the end of the lines, spaced so they never overlap.
 - **Heat strip**: three rows (L1 to L3) under the chart, mint below 40 %, gold from 40 %, coral from the point's action level, with the current percentage and a trend arrow (↑ heating, ↓ cooling, → holding from `phase_heat_state`) and "act N%".
 - **Hover and touch**: a vertical crosshair through every chart, heat strip and lane at the pointed time; the pointed chart shows a tooltip (time, per phase average / peak and heat, device values at that time). A tap outside the charts clears it. The hit area uses `touch-action: pan-y` so the page still scrolls.
 - **Device lanes** (`DeviceLanes`, same gutters and range as the charts): EV charger = stepped applied setpoint (white), dashed planned target, faint measured draw, gold highlight where the setpoint is below the plan, "1P L<n>" tag in the phase colour for 1-phase relief, hatched FAIL-SAFE / PAUSED; shed load = bar (mint on, grey off, coral shed by the balancer); battery = stepped cap against the planned grid charge in kW. Each lane is labelled with the device name and shows its latest value at the right.
 - **Give-way chips** (`GiveWayStrip`, `RichChipView`): in give-way order, "1 BATTERY grid charge 2.1 / 4 kW", "2 WATER OFF 3 kW (sensor)", "3 TESLA 16→10 A draws 9.6 A [1P L1]", "FAIL-SAFE 6 A". Cut, throttled, paused and shed chips are gold. Each chip is a button: its reason opens in a popover on hover, keyboard focus and tap (second tap, Esc or an outside tap closes). Below 640 px the chips wrap and cut ones come first.
-- **Edge states**: stale point (grey radar, "—" amps, READINGS STALE, STALE badge, hatched gap), disabled (OFF badge, one line pointing to Settings → Load Balancing, no freshness chip), single point, four points (shorter charts), mobile and light mode.
+- **Edge states**: stale point (unlit cells, muted amps, STALE badge, hatched gap), disabled (OFF badge, one line pointing to Settings → Load Balancing, no freshness chip), single point, four points (shorter charts), mobile and light mode.
 
 ### Loading States
 

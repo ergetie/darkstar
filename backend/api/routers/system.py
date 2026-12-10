@@ -30,9 +30,12 @@ from backend.core.onboarding_state import NoticeId, acknowledge_warning
 from backend.core.power_sensors import (
     BATTERY_POWER,
     EV_POWER,
+    GRID_EXPORT_POWER,
+    GRID_IMPORT_POWER,
     GRID_POWER,
     LOAD_POWER,
     PV_POWER,
+    WATER_POWER,
 )
 from backend.core.redaction import (
     RedactionError,
@@ -42,6 +45,7 @@ from backend.core.redaction import (
 )
 from backend.core.secrets import load_yaml
 from backend.core.version import get_version as _get_git_version
+from backend.core.water_heating import active_water_heaters
 from backend.learning.store import LearningStore
 from executor.load_balancer import BALANCER_TRACE_TICKS
 
@@ -127,6 +131,31 @@ async def get_system_status() -> StatusResponse:
             else asyncio.sleep(0, result=False)
         )
 
+    # Water heater power: summed over each distinct heater sensor, like the live
+    # `water_kw` the websocket pushes (the dashboard has no other initial value).
+    water_sensors = list(
+        dict.fromkeys(str(wh["sensor"]) for wh in active_water_heaters(config) if wh.get("sensor"))
+    )
+    water_base_idx = len(tasks)
+    tasks.extend(
+        get_ha_sensor_kw_normalized(sensor, path_key=WATER_POWER) for sensor in water_sensors
+    )
+
+    # Dual meter: grid is import minus export, as in the websocket's synthetic grid_kw.
+    dual_meter = config.get("system", {}).get("grid_meter_type", "net") == "dual"
+    dual_base_idx = len(tasks)
+    if dual_meter:
+        for key, path_key in (
+            ("grid_import_power", GRID_IMPORT_POWER),
+            ("grid_export_power", GRID_EXPORT_POWER),
+        ):
+            eid = sensors.get(key)
+            tasks.append(
+                get_ha_sensor_kw_normalized(str(eid), path_key=path_key)
+                if eid
+                else asyncio.sleep(0, result=0.0)
+            )
+
     results: list[Any] = await asyncio.gather(*tasks)
 
     soc = results[0] or 0.0
@@ -135,8 +164,11 @@ async def get_system_status() -> StatusResponse:
     batt_pow = results[3] or 0.0
     grid_pow = results[4] or 0.0
 
+    if dual_meter:
+        grid_pow = (results[dual_base_idx] or 0.0) - (results[dual_base_idx + 1] or 0.0)
+
     # Apply inversion if configured
-    if sensors.get("grid_power_inverted", False):
+    if sensors.get("grid_power_inverted", False) and not dual_meter:
         grid_pow = -grid_pow
     if sensors.get("battery_power_inverted", False):
         batt_pow = -batt_pow
@@ -178,6 +210,7 @@ async def get_system_status() -> StatusResponse:
         ev_kw=round(total_ev_kw, 3),
         ev_plugged_in=any_plugged,
         ev_chargers=ev_chargers,
+        water_kw=round(sum(r or 0.0 for r in results[water_base_idx:dual_base_idx]), 3),
     )
 
 

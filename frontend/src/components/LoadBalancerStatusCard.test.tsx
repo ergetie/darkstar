@@ -365,6 +365,47 @@ describe('LoadBalancerStatusCard freshness indicator (load-balancing-completion 
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('STALE')
     })
 
+    it('re-reads the status over REST once the feed turns stale, and recovers', async () => {
+        vi.useFakeTimers()
+        vi.mocked(Api.executor.loadBalancerStatus).mockClear()
+        vi.mocked(Api.executor.loadBalancerStatus).mockImplementation(() => Promise.resolve(enabledStatus()))
+        renderCard()
+        await act(async () => {
+            await Promise.resolve()
+        })
+        expect(Api.executor.loadBalancerStatus).toHaveBeenCalledTimes(1)
+        // tick 5 s -> stale after 15 s; the self-heal read then applies a fresh status.
+        await act(async () => {
+            vi.advanceTimersByTime(16_000)
+        })
+        expect(Api.executor.loadBalancerStatus).toHaveBeenCalledTimes(2)
+        expect(screen.getByTestId('lb-freshness')).toHaveTextContent(/updated 0 s ago/)
+        expect(screen.getByTestId('fuse-badge')).not.toHaveTextContent('STALE')
+    })
+
+    it('measures the age on the backend clock, whatever the browser clock says', async () => {
+        vi.useFakeTimers()
+        // Browser clock 10 minutes ahead of the backend that stamped the status.
+        vi.setSystemTime(Date.parse('2026-12-09T12:10:00Z'))
+        vi.mocked(Api.executor.loadBalancerStatus).mockResolvedValue(
+            base({
+                tick_interval_s: 15,
+                server_now: '2026-12-09T12:00:02Z',
+                heat_sampled_at: '2026-12-09T12:00:00Z',
+            }),
+        )
+        renderCard()
+        await act(async () => {
+            await Promise.resolve()
+        })
+        expect(screen.getByTestId('lb-freshness')).toHaveTextContent('updated 2 s ago')
+        expect(screen.getByTestId('fuse-badge')).not.toHaveTextContent('STALE')
+        act(() => {
+            vi.advanceTimersByTime(50_000)
+        })
+        expect(screen.getByTestId('lb-freshness')).toHaveTextContent(/stale — last update 52 s ago/)
+    })
+
     it('fetches the history for the selected range and refetches on change', async () => {
         vi.mocked(Api.executor.loadBalancerStatus).mockResolvedValue(enabledStatus())
         renderCard()

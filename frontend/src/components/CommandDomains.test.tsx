@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { GridDomain, ResourcesDomain } from './CommandDomains'
 import { Api } from '../lib/api'
+import { useSocket } from '../lib/hooks'
 import { setCurrency } from '../lib/currency'
 import * as timezone from '../lib/timezone'
 
@@ -20,7 +21,12 @@ vi.mock('../lib/api', () => ({
 }))
 
 vi.mock('./EVChargingCard', () => ({
-    default: ({ charger }: { charger: { name: string } }) => <div>{`charger-${charger.name}`}</div>,
+    default: ({ charger, loadBalancing }: { charger: { name: string }; loadBalancing?: { state: string } | null }) => (
+        <div>
+            <div>{`charger-${charger.name}`}</div>
+            <span data-testid="lb-state">{loadBalancing?.state ?? 'none'}</span>
+        </div>
+    ),
 }))
 
 const socketStatus = vi.hoisted(() => ({ value: 'connected' }))
@@ -110,6 +116,30 @@ describe('ResourcesDomain EV-tab lockout (7.1)', () => {
         rerender(<ResourcesDomain {...baseProps} hasEvCharger={true} />)
         await waitFor(() => expect(Api.ev.chargers).toHaveBeenCalledTimes(2))
         expect(await screen.findByText('charger-Tesla')).toBeInTheDocument()
+    })
+})
+
+describe('ResourcesDomain EV tab live load-balancer status', () => {
+    it('keeps the status across live_metrics deltas that do not carry it', async () => {
+        localStorage.setItem('darkstar-resources-tab', 'ev')
+        vi.mocked(Api.ev.chargers).mockResolvedValue([
+            { id: 'tesla', name: 'Tesla', externally_controlled: false } as never,
+        ])
+        render(<ResourcesDomain {...baseProps} hasEvCharger={true} />)
+        await screen.findByText('charger-Tesla')
+
+        const calls = vi.mocked(useSocket).mock.calls.filter((c) => c[0] === 'live_metrics')
+        const emit = (payload: unknown) => act(() => calls[calls.length - 1][1](payload))
+
+        emit({ load_balancing: { enabled: true, state: 'throttling' } })
+        expect(screen.getByTestId('lb-state')).toHaveTextContent('throttling')
+
+        emit({ pv_kw: 1.2 })
+        emit({ fuse_phases: null })
+        expect(screen.getByTestId('lb-state')).toHaveTextContent('throttling')
+
+        emit({ load_balancing: { enabled: true, state: 'idle' } })
+        expect(screen.getByTestId('lb-state')).toHaveTextContent('idle')
     })
 })
 

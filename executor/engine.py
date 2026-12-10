@@ -45,7 +45,7 @@ from backend.core.ev_plug import is_unreachable_state
 from backend.core.exception_text import describe_exception
 from backend.core.ha_client import resolve_power_unit
 from backend.core.ha_timestamps import reading_timestamp
-from backend.core.power_sensors import EV_PHASE_POWER, LOAD_DEVICE_POWER, POINT_PHASE_POWER
+from backend.core.power_sensors import EV_PHASE_POWER, LOAD_DEVICE_POWER
 
 # Import existing HA config loader
 from backend.core.secrets import load_home_assistant_config
@@ -91,7 +91,6 @@ from .load_balancer import (
     ShedLoadInput,
     classify_phase_sensor_unit,
     planned_kw_to_amps,
-    power_to_current_a,
 )
 from .override import (
     OverrideResult,
@@ -99,6 +98,7 @@ from .override import (
     SystemState,
     evaluate_overrides,
 )
+from .phase_readings import parse_point_reading
 from .protection_history import ProtectionHistoryRecorder
 from .tick_stats import TICK_STATS_KEY, TickFailure, TickStats
 
@@ -3956,93 +3956,9 @@ class ExecutorEngine:
     ) -> tuple[PointReading, set[int]]:
         """One protection point's phase currents (A) and reading times, plus the
         phases that read as export, from the tick's entity states."""
-        import_sign = -1.0 if point.phase_sign == "import_negative" else 1.0
-        current_a: dict[int, float] = {}
-        updated_at: dict[int, datetime] = {}
-        export_phases: set[int] = set()
-        for phase, entity in enumerate(point.phase_sensors, start=1):
-            if not entity:
-                continue
-            phase_state = results.get(f"phase_entity:{entity}")
-            if not isinstance(phase_state, dict):
-                continue
-            phase_state = cast("dict[str, Any]", phase_state)
-            raw_value = self._safe_float(entity, phase_state.get("state"))
-            if raw_value is None:
-                continue
-            # Import sign convention (the point's phase_sign); no abs(): export
-            # (negative after the sign) counts as 0 A below.
-            raw_value *= import_sign
-
-            attributes = cast("dict[str, Any]", phase_state.get("attributes") or {})
-            unit_of_measurement = cast("str | None", attributes.get("unit_of_measurement"))
-            device_class = cast("str | None", attributes.get("device_class"))
-            if not (unit_of_measurement or "").strip():
-                # A sensor Home Assistant gives no unit reads as the user chose (W or kW).
-                chosen = resolve_power_unit(
-                    entity,
-                    unit_of_measurement,
-                    path_key=POINT_PHASE_POWER,
-                    warn_unitless=False,
-                )
-                if chosen.source == "override":
-                    unit_of_measurement = chosen.unit
-            kind = classify_phase_sensor_unit(unit_of_measurement, device_class)
-            power_updated_at = reading_timestamp(phase_state)
-
-            if kind == "current":
-                current_a[phase] = max(0.0, raw_value)
-                if raw_value < 0:
-                    export_phases.add(phase)
-                if power_updated_at is not None:
-                    updated_at[phase] = power_updated_at
-                continue
-
-            if kind not in ("power_w", "power_kw"):
-                logger.warning(
-                    "Point %s phase L%d sensor %s has unrecognized unit %r; skipping reading",
-                    point.id,
-                    phase,
-                    entity,
-                    unit_of_measurement,
-                )
-                continue
-
-            power_w = raw_value * 1000 if kind == "power_kw" else raw_value
-            voltage_entity = voltage_entities.get(phase)
-            if voltage_entity:
-                voltage_state = results.get(f"grid_voltage_l{phase}")
-                if not isinstance(voltage_state, dict):
-                    # Configured-but-missing voltage entity: skip this phase
-                    # entirely (no current entry) so the balancer's stale check
-                    # treats it as missing → stale fail-safe fires (force
-                    # min_current_a, then pause). Never substitute the nominal
-                    # voltage for a configured-but-unreadable sensor.
-                    continue
-                voltage_state = cast("dict[str, Any]", voltage_state)
-                parsed_voltage = self._safe_float(voltage_entity, voltage_state.get("state"))
-                if parsed_voltage is None:
-                    continue
-                voltage_v = parsed_voltage
-                voltage_updated_at = reading_timestamp(voltage_state)
-                if power_updated_at is None or voltage_updated_at is None:
-                    reading_updated_at = None
-                else:
-                    reading_updated_at = min(power_updated_at, voltage_updated_at)
-            else:
-                voltage_v = nominal_voltage_v
-                reading_updated_at = power_updated_at
-
-            if voltage_v <= 0:
-                continue
-
-            amps = power_to_current_a(power_w, voltage_v)
-            current_a[phase] = max(0.0, amps)
-            if amps < 0:
-                export_phases.add(phase)
-            if reading_updated_at is not None:
-                updated_at[phase] = reading_updated_at
-        return PointReading(current_a, updated_at), export_phases
+        return parse_point_reading(
+            point, results, voltage_entities, nominal_voltage_v, self._safe_float
+        )
 
     # Live power below this is "off" for a shed load: not a usable restore power.
     _SHED_LIVE_POWER_MIN_W = 50.0
@@ -4570,6 +4486,14 @@ class ExecutorEngine:
             logger.warning("Load balancer device history not recorded", exc_info=True)
 
     def get_load_balancer_status(self) -> dict[str, Any]:
+        """The balancer status stamped with the server clock (`server_now`).
+
+        Clients age the status against this stamp (not their own clock) to tell
+        a stalled feed from a live one; see `_build_load_balancer_status`.
+        """
+        return {**self._build_load_balancer_status(), "server_now": datetime.now(UTC).isoformat()}
+
+    def _build_load_balancer_status(self) -> dict[str, Any]:
         """Serialize the latest balancer tick for the status surface (6.1/6.2),
         plus per-charger EV-surplus/phase-mode fields (excess-pv-priority-
         dispatch 4.1) — additive fields only. Surplus/phase-mode status must

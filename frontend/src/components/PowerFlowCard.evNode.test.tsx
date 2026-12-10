@@ -39,3 +39,19 @@ describe('PowerFlowCard EV node icon colour', () => {
         expect(screen.getByTestId('ev-node-sub').closest('[data-dimmed]')).toHaveAttribute('data-dimmed', 'true')
     })
 })
+
+describe('PowerFlowCard idle state of charge', () => {
+    const metrics = (id: string) =>
+        [...screen.getByTestId(`pf-node-${id}`).querySelectorAll<HTMLElement>('.items-baseline > div')].map(
+            (el) => el.style.color,
+        )
+
+    it('keeps only the SoC in full colour on an idle battery and a connected idle EV', () => {
+        renderWithEv({ id: 'ev1', name: 'Car', kw: 0, soc: 49, pluggedIn: true })
+        expect(metrics('battery')).toEqual(['rgb(var(--color-pf-idle-val))', 'rgb(var(--color-pf-battery))'])
+        expect(metrics('ev')).toEqual(['rgb(var(--color-pf-idle-val))', 'rgb(var(--color-good))'])
+        for (const id of ['battery', 'ev']) {
+            expect(screen.getByTestId(`pf-node-${id}`)).toHaveAttribute('data-dimmed', 'false')
+        }
+    })
+})

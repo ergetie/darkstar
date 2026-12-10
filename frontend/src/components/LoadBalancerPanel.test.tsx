@@ -37,14 +37,12 @@ describe('LoadBalancerPanel relieving', () => {
         expect(screen.getByTestId('lb-reason')).toHaveTextContent(/Relieving Grid L\d/)
         expect(screen.getByTestId('lb-reason')).toHaveTextContent('Tesla throttled 16→10 A on 1 phase')
         const grid = screen.getByTestId('lb-point-grid')
-        const labels = within(grid)
-            .getAllByTestId('point-badge')
-            .map((b) => b.textContent)
-        expect(labels[0]).toMatch(/^RELIEVING −\d/)
-        expect(labels).toContain('WORST')
+        expect(within(grid).queryByTestId('point-badge')).not.toBeInTheDocument()
+        expect(within(grid).getByTestId('point-worst')).toHaveTextContent('WORST')
+        expect(within(screen.getByTestId('lb-point-house')).queryByTestId('point-worst')).not.toBeInTheDocument()
         expect(grid).toHaveTextContent('GRID FUSE')
         expect(grid).toHaveTextContent('CARRIES TESLA · WATER · BATTERY')
-        expect(within(screen.getByTestId('lb-point-house')).getAllByTestId('point-badge')[0]).toHaveTextContent('OK')
+        expect(within(screen.getByTestId('lb-point-house')).getByTestId('fuse-point-badge')).toHaveTextContent('OK')
     })
 
     it('shows the range selector once and reports a change', () => {
@@ -54,10 +52,10 @@ describe('LoadBalancerPanel relieving', () => {
         expect(onHoursChange).toHaveBeenCalledWith(24)
     })
 
-    it('uses the phase identity colours on the radar labels, lines and live values', () => {
+    it('shows an LED telemetry section per point and uses the phase identity colours in the charts', () => {
         renderPanel(fixture('relieving'))
-        const radarLabel = screen.getAllByTestId('fuse-radar-label-l2')[0]
-        expect(radarLabel.style.fill).toBe('rgb(var(--color-phase-l2))')
+        expect(within(screen.getByTestId('lb-point-grid')).getAllByTestId(/^fuse-phase-/)).toHaveLength(3)
+        expect(within(screen.getByTestId('lb-point-grid')).getByTestId('fuse-point-badge')).toBeInTheDocument()
         const line = within(screen.getByTestId('point-chart-grid'))
             .getByTestId('chart-line-l3')
             .querySelectorAll('path')
@@ -141,14 +139,13 @@ describe('LoadBalancerPanel relieving', () => {
 describe('LoadBalancerPanel edge states', () => {
     it('shows a stale point greyed with dashes and READINGS STALE, and others unaffected', () => {
         renderPanel(fixture('stale'))
-        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(4)
+        expect(screen.getAllByTestId('fuse-point-badge')).toHaveLength(4)
         const garage = screen.getByTestId('lb-point-garage')
         expect(garage).toHaveAttribute('data-stale', 'true')
-        expect(within(garage).getByTestId('fuse-radar-callout')).toHaveTextContent('READINGS STALE')
-        expect(within(garage).getAllByText('—')).toHaveLength(3)
-        expect(garage).toHaveTextContent('STALE · L2 NO UPDATE 90 S')
+        expect(within(garage).getByTestId('fuse-point-badge')).toHaveTextContent('[ STALE ]')
+        expect(within(garage).getByTestId('fuse-led-1')).toHaveAttribute('data-lit', '0')
         expect(within(garage).getAllByTestId('chart-no-data').length).toBeGreaterThan(0)
-        expect(within(screen.getByTestId('lb-point-shop')).getByTestId('fuse-radar-callout')).not.toHaveTextContent(
+        expect(within(screen.getByTestId('lb-point-shop')).getByTestId('fuse-point-badge')).not.toHaveTextContent(
             'STALE',
         )
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('STALE')
@@ -171,7 +168,7 @@ describe('LoadBalancerPanel edge states', () => {
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('OFF')
         expect(screen.getByRole('link', { name: 'Settings → Load Balancing' })).toBeInTheDocument()
         expect(screen.queryByTestId('lb-freshness')).not.toBeInTheDocument()
-        expect(screen.queryByTestId('fuse-radar')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('fuse-point-badge')).not.toBeInTheDocument()
         expect(screen.queryByTestId('device-lanes')).not.toBeInTheDocument()
     })
 

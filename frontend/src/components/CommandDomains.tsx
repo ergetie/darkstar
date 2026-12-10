@@ -1001,7 +1001,8 @@ function EVTabContent({ config, enabled }: { config: ConfigResponse | null; enab
 
     useSocket('live_metrics', (data: unknown) => {
         const payload = data as { load_balancing?: LoadBalancerStatusResponse }
-        setLoadBalancing(payload.load_balancing ?? null)
+        // Deltas without the key (power flow values, ...) leave the status alone.
+        if (payload.load_balancing) setLoadBalancing(payload.load_balancing)
     })
 
     if (loading && chargers.length === 0) {

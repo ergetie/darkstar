@@ -248,6 +248,7 @@ export default function Dashboard() {
                     load_kw: data.load_power_kw ?? prev.load_kw,
                     battery_kw: data.battery_power_kw ?? prev.battery_kw,
                     grid_kw: data.grid_power_kw ?? prev.grid_kw,
+                    water_kw: data.water_kw ?? prev.water_kw,
                     ev_kw: data.ev_kw ?? prev.ev_kw,
                     ev_plugged_in: data.ev_plugged_in !== undefined ? data.ev_plugged_in : prev.ev_plugged_in,
                     ev_chargers: data.ev_chargers ? data.ev_chargers.map(toEvLiveReading) : prev.ev_chargers,
@@ -689,7 +690,7 @@ export default function Dashboard() {
             </motion.div>
 
             {/* Row 3: Bento Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.3fr)_minmax(0,0.85fr)] gap-6">
                 {/* Cell 1: GridDomain (rows 1-2, col 1) */}
                 <motion.div
                     className="h-full lg:row-span-2"

@@ -95,7 +95,19 @@
     --color-pf-bracket-idle: 184 190 196;
     --color-pf-bracket-grid: 156 164 172;
     --color-pf-led-idle: 214 218 222;
-    --color-pf-bus: 190 196 202;
+    --color-pf-bus: 150 157 164;
+    --color-pf-gridline: 120 128 136;
+
+    /* Fuse telemetry (LED bars, heat track, hazard badge) */
+    --color-lb-led: 84 150 14;
+    --color-lb-cell-off: 220 223 226;
+    --color-lb-threshold: 128 136 144;
+    --color-lb-zone: 240 220 214;
+    --color-lb-hazard: 217 119 6;
+    --color-lb-hazard-ink: 38 24 6;
+    --color-lb-track: 206 210 214;
+    --color-lb-bracket: 140 148 156;
+    --color-lb-tick: 96 104 112;
 
     --shadow-float: 0 4px 40px rgba(0, 0, 0, 0.08);
     --shadow-section: 0 8px 60px rgba(0, 0, 0, 0.15);
@@ -206,21 +218,21 @@
 
     /* Power Flow telemetry tones (industrial schematic palette) */
     --color-pf-solar: 230 168 46;
-    --color-pf-solar-dim: 41 34 22;
+    --color-pf-solar-dim: 66 56 34;
     --color-pf-solar-sub: 184 134 37;
     --color-pf-battery: 140 230 57;
-    --color-pf-battery-dim: 29 41 24;
+    --color-pf-battery-dim: 46 70 37;
     --color-pf-battery-marker: 196 255 138;
     --color-pf-conduit-battery: 66 245 120;
     --color-pf-glow-battery: 56 232 108;
     --color-pf-house: 34 211 238;
-    --color-pf-house-dim: 22 38 41;
+    --color-pf-house-dim: 23 66 76;
     --color-pf-water: 78 168 222;
-    --color-pf-water-dim: 22 35 46;
+    --color-pf-water-dim: 33 56 74;
     --color-pf-ev: 167 139 250;
-    --color-pf-ev-dim: 34 27 48;
+    --color-pf-ev-dim: 52 50 79;
     --color-pf-grid: 148 163 184;
-    --color-pf-grid-dim: 30 34 36;
+    --color-pf-grid-dim: 48 55 64;
     --color-pf-ok: 56 232 108;
     --color-pf-sep: 82 90 93;
     --color-pf-idle-title: 122 130 133;
@@ -228,8 +240,20 @@
     --color-pf-idle-status: 100 108 112;
     --color-pf-bracket-idle: 66 72 75;
     --color-pf-bracket-grid: 85 92 95;
-    --color-pf-led-idle: 30 34 36;
-    --color-pf-bus: 34 38 40;
+    --color-pf-led-idle: 48 54 58;
+    --color-pf-bus: 70 77 82;
+    --color-pf-gridline: 150 165 180;
+
+    /* Fuse telemetry (LED bars, heat track, hazard badge) */
+    --color-lb-led: 163 230 53;
+    --color-lb-cell-off: 30 34 36;
+    --color-lb-threshold: 100 108 112;
+    --color-lb-zone: 48 30 29;
+    --color-lb-hazard: 245 176 40;
+    --color-lb-hazard-ink: 26 18 6;
+    --color-lb-track: 38 42 45;
+    --color-lb-bracket: 88 95 98;
+    --color-lb-tick: 150 158 162;
 
     --shadow-float: 0 4px 0px rgba(0, 0, 0, 0.3);
     --shadow-section: 0 8px 60px rgba(0, 0, 0, 0.7);
@@ -1408,6 +1432,15 @@ body::before {
         display: inline;
     }
 
+    /* Dark-only soft halo behind each active power-flow module (see PowerFlowCard NODE_GLOW_*) */
+    .pf-node-glow {
+        display: none;
+    }
+
+    .dark .pf-node-glow {
+        display: block;
+    }
+
     .pf-ambient {
         display: none;
     }
@@ -1470,6 +1503,7 @@ body::before {
 
     .pf-flow-dot {
         offset-distance: 0%;
+        offset-rotate: auto;
         animation: pf-flow-dot var(--pf-flow-dur, 2s) linear var(--pf-flow-delay, 0s) infinite;
     }
 

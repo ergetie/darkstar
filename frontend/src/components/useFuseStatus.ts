@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
+import { sampleAgeSeconds, staleAfterSeconds } from '../lib/statusAge'
+import { useSocketOffline } from '../lib/useStaleSelfHeal'
 
 /** Points of a status; a response without `points` is treated as its single top-level point. */
 export function statusPoints(status: LoadBalancerStatusResponse | null): LoadBalancerPointStatus[] {
@@ -27,13 +29,9 @@ export function worstPoint(status: LoadBalancerStatusResponse): LoadBalancerPoin
     return points.find((p) => p.id === status.worst_point) ?? points.find((p) => p.worst) ?? points[0]
 }
 
-function sampleAgeStale(
-    sampledAtIso: string | null | undefined,
-    now: number,
-    tickIntervalS: number | undefined,
-): boolean {
-    const sampledAt = sampledAtIso ? Date.parse(sampledAtIso) : NaN
-    return Number.isFinite(sampledAt) && (now - sampledAt) / 1000 > Math.max(3 * (tickIntervalS ?? 300), 15)
+function sampleAgeStale(status: LoadBalancerStatusResponse, point: LoadBalancerPointStatus, now: number): boolean {
+    const age = sampleAgeSeconds(status, point.heat_sampled_at, now)
+    return age !== null && age > staleAfterSeconds(status.tick_interval_s)
 }
 
 /**
@@ -51,6 +49,7 @@ export function usePointStale(
         const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
     }, [])
+    const offline = useSocketOffline()
     const result: Record<string, boolean> = {}
     if (!status?.enabled) return result
     const points = statusPoints(status)
@@ -58,9 +57,10 @@ export function usePointStale(
     for (const point of points) {
         result[point.id] =
             feedStale ||
+            offline ||
             (multiple && point.stale === true) ||
             (includePhase && Object.values(point.phase_heat_state ?? {}).includes('stale')) ||
-            sampleAgeStale(point.heat_sampled_at, now, status.tick_interval_s)
+            sampleAgeStale(status, point, now)
     }
     return result
 }

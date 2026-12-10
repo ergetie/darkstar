@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Card from './Card'
 import DeviceLanes from './DeviceLanes'
-import { FuseRadar, FuseRadarCallout } from './FuseRadar'
+import { FusePointTelemetry } from './FuseTelemetry'
 import GiveWayStrip from './GiveWayStrip'
 import PointHistoryChart from './PointHistoryChart'
 import type { HoverState } from './chartLayout'
@@ -15,27 +15,8 @@ import type {
     LoadBalancerStatusResponse,
     ProtectionHistoryResponse,
 } from '../lib/api'
-import {
-    BADGE_CLASS,
-    DEFAULT_SAFETY_PERCENT,
-    DEFAULT_TARGET_PERCENT,
-    TONE_TEXT,
-    fuseBadge,
-    readingsOf,
-} from '../lib/fuseRadar'
-import {
-    PANEL_RANGES,
-    POSITION_LABEL,
-    deviceName,
-    pointBadges,
-    reasonLine,
-    shortAge,
-    type PointBadge,
-} from '../lib/loadBalancerPanel'
-
-const BADGE_FULL: Record<PointBadge['tone'], string> = {
-    ...BADGE_CLASS,
-}
+import { BADGE_CLASS, DEFAULT_SAFETY_PERCENT, DEFAULT_TARGET_PERCENT, TONE_TEXT, fuseBadge } from '../lib/fuseRadar'
+import { PANEL_RANGES, POSITION_LABEL, deviceName, reasonLine, shortAge } from '../lib/loadBalancerPanel'
 
 export type LoadBalancerPanelProps = {
     status: LoadBalancerStatusResponse
@@ -138,7 +119,6 @@ function PointRow({
     history,
     devices,
     hours,
-    nowMs,
     axisEndMs,
     timeZone,
     onHoursChange,
@@ -154,20 +134,15 @@ function PointRow({
     history: ProtectionHistoryResponse | null
     devices: DeviceHistory[]
     hours: number
-    nowMs: number
     axisEndMs: number
     timeZone: string
     onHoursChange: (h: number) => void
     hover: HoverState | null
     onHover: (h: HoverState | null) => void
 }) {
-    const rating = point.rating_a ?? 0
     const target = status.target_margin_percent ?? DEFAULT_TARGET_PERCENT
     const safety = point.fuse_safety_percent ?? DEFAULT_SAFETY_PERCENT
-    const hasHeat = point.phase_heat_percent != null
-    const readings = readingsOf(point).map((r) => (hasHeat ? r : { ...r, heat: null }))
     const name = point.name || point.id
-    const badges = pointBadges(point, { stale, multiple, nowMs })
     const carries = point.carries ?? null
     const carriesText =
         carries === null
@@ -181,46 +156,23 @@ function PointRow({
             aria-label={`${name} protection point`}
             data-testid={`lb-point-${point.id}`}
             data-stale={stale ? 'true' : undefined}
-            className="grid grid-cols-1 items-center gap-x-10 gap-y-2 border-b border-line/20 px-3 py-3 sm:grid-cols-[200px_minmax(0,1fr)] sm:px-4"
+            className="grid grid-cols-1 items-center gap-x-10 gap-y-2 border-b border-line/20 px-3 py-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:px-4"
         >
-            <div className={`flex min-w-0 flex-col items-center ${stale ? 'opacity-90' : ''}`}>
-                <div
-                    className={`text-center text-xs font-bold uppercase tracking-wide ${stale ? 'text-muted' : 'text-text'}`}
-                >
-                    {name}
-                    {rating > 0 && <span className="font-medium text-muted"> · {rating} A</span>}
-                </div>
-                <div className={`w-[186px] max-w-full ${stale ? 'opacity-40 grayscale' : ''}`}>
-                    <FuseRadar
-                        name={name}
-                        ratingA={rating}
-                        readings={readings}
-                        targetPercent={target}
-                        safetyPercent={safety}
-                        stale={stale}
-                        hideAmps={stale}
-                        className="block h-auto w-full"
-                    />
-                </div>
-                <FuseRadarCallout
-                    ratingA={rating}
-                    readings={readings}
-                    targetPercent={target}
-                    safetyPercent={safety}
-                    stale={stale}
-                />
-            </div>
+            <FusePointTelemetry
+                point={point}
+                stale={stale}
+                targetPercent={target}
+                enabled={status.enabled}
+                density="normal"
+                className="min-w-0 sm:pr-4"
+            />
             <div className="min-w-0 sm:border-l sm:border-line/20">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1 text-[10px] tracking-wider text-muted sm:pl-3">
-                    {badges.map((b) => (
-                        <span
-                            key={b.label}
-                            data-testid="point-badge"
-                            className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${BADGE_FULL[b.tone]}`}
-                        >
-                            {b.label}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1 font-mono text-[10px] tracking-wider text-muted sm:pl-3">
+                    {point.worst && multiple && (
+                        <span data-testid="point-worst" className="font-bold text-warn">
+                            WORST
                         </span>
-                    ))}
+                    )}
                     <span className="uppercase">
                         {POSITION_LABEL[point.position] ?? POSITION_LABEL.unspecified}
                         {carriesText ? ` · ${carriesText}` : ''}
@@ -290,10 +242,12 @@ export default function LoadBalancerPanel({
             <div data-testid="lb-panel">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-[inherit] border-b border-line/20 bg-surface2/60 px-4 py-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold uppercase tracking-wider text-text">Load balancer</span>
+                        <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-text">
+                            Load balancer
+                        </span>
                         <span
                             data-testid="fuse-badge"
-                            className={`rounded-md px-2 py-0.5 text-xs font-bold uppercase tracking-wide ${BADGE_CLASS[badge.tone]}`}
+                            className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${BADGE_CLASS[badge.tone]}`}
                         >
                             {badge.label}
                         </span>
@@ -301,7 +255,7 @@ export default function LoadBalancerPanel({
                     {enabled && ageSeconds !== null && (
                         <span
                             data-testid="lb-freshness"
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider ${
+                            className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider ${
                                 feedStale ? 'bg-bad/10 font-bold text-bad' : 'bg-text/5 text-muted'
                             }`}
                         >
@@ -351,7 +305,6 @@ export default function LoadBalancerPanel({
                                 history={history}
                                 devices={devices}
                                 hours={hours}
-                                nowMs={nowMs}
                                 axisEndMs={axisEndMs}
                                 timeZone={timeZone}
                                 onHoursChange={onHoursChange}
@@ -360,8 +313,8 @@ export default function LoadBalancerPanel({
                             />
                         ))}
                         {devices.length > 0 && (
-                            <div className="grid grid-cols-1 gap-x-10 border-b border-line/20 px-3 py-3 sm:grid-cols-[200px_minmax(0,1fr)] sm:px-4">
-                                <div className="hidden text-xs font-bold uppercase tracking-wider text-muted sm:block">
+                            <div className="grid grid-cols-1 gap-x-10 border-b border-line/20 px-3 py-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:px-4">
+                                <div className="hidden font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-muted sm:block">
                                     Device actions
                                 </div>
                                 <div className="min-w-0 sm:border-l sm:border-line/20 sm:pl-0">

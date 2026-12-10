@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import PowerFlowTabs from './PowerFlowTabs'
 import { Api, type LoadBalancerStatusResponse } from '../lib/api'
@@ -40,6 +40,12 @@ function makeMemoryStorage(): Storage {
             return store.size
         },
     } as Storage
+}
+
+/** The Load Balancer view is always mounted (hidden on the Flow tab); it counts as shown when not aria-hidden. */
+const lbShown = () => {
+    const el = screen.queryByTestId('lb-view')
+    return !!el && !el.closest('[aria-hidden="true"]')
 }
 
 const flowData: PowerFlowData = {
@@ -86,7 +92,7 @@ describe('PowerFlowTabs visibility', () => {
 
         expect(await screen.findByTestId('flow-view')).toBeInTheDocument()
         expect(screen.queryByText('Load Balancer')).not.toBeInTheDocument()
-        expect(screen.queryByTestId('lb-view')).not.toBeInTheDocument()
+        expect(lbShown()).toBe(false)
     })
 
     it('shows the tab strip once load balancing reports enabled', async () => {
@@ -107,7 +113,7 @@ describe('PowerFlowTabs persisted-tab fallback', () => {
         render(<PowerFlowTabs data={flowData} />)
 
         expect(await screen.findByTestId('flow-view')).toBeInTheDocument()
-        expect(screen.queryByTestId('lb-view')).not.toBeInTheDocument()
+        expect(lbShown()).toBe(false)
         expect(screen.queryByText('Load Balancer')).not.toBeInTheDocument()
     })
 
@@ -117,7 +123,35 @@ describe('PowerFlowTabs persisted-tab fallback', () => {
 
         render(<PowerFlowTabs data={flowData} />)
 
-        expect(await screen.findByTestId('lb-view')).toBeInTheDocument()
+        await waitFor(() => expect(lbShown()).toBe(true))
+    })
+
+    it('reserves the same body height on both tabs so the card does not resize', async () => {
+        vi.mocked(Api.executor.loadBalancerStatus).mockResolvedValue(baseStatus())
+
+        render(<PowerFlowTabs data={flowData} />)
+        const flowBody = (await screen.findByTestId('flow-view')).parentElement!.parentElement as HTMLElement
+        const flowMin = flowBody.style.minHeight
+        expect(flowMin).toMatch(/^\d+px$/)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Load Balancer' }))
+        await waitFor(() => expect(lbShown()).toBe(true))
+        const lbBody = screen.getByTestId('lb-view').parentElement!.parentElement as HTMLElement
+        expect(lbBody.style.minHeight).toBe(flowMin)
+    })
+
+    it('keeps the Load Balancer view mounted but hidden on the Flow tab and shows the grid only there', async () => {
+        vi.mocked(Api.executor.loadBalancerStatus).mockResolvedValue(baseStatus())
+
+        render(<PowerFlowTabs data={flowData} />)
+        await screen.findByTestId('flow-view')
+        await waitFor(() => expect(screen.getByTestId('lb-view')).toBeInTheDocument())
+        expect(lbShown()).toBe(false)
+        expect(screen.getByTestId('pf-grid')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Load Balancer' }))
+        await waitFor(() => expect(lbShown()).toBe(true))
+        expect(screen.queryByTestId('pf-grid')).not.toBeInTheDocument()
     })
 })
 
@@ -130,7 +164,7 @@ describe('PowerFlowTabs auto-switch-once-per-episode', () => {
 
         emitLiveMetrics(baseStatus({ state: 'shedding' }))
 
-        expect(await screen.findByTestId('lb-view')).toBeInTheDocument()
+        await waitFor(() => expect(lbShown()).toBe(true))
     })
 
     it('does not re-trigger switching between intervening states, and stays on flow after the user switches back mid-episode', async () => {
@@ -140,7 +174,7 @@ describe('PowerFlowTabs auto-switch-once-per-episode', () => {
         await screen.findByTestId('flow-view')
 
         emitLiveMetrics(baseStatus({ state: 'shedding' }))
-        expect(await screen.findByTestId('lb-view')).toBeInTheDocument()
+        await waitFor(() => expect(lbShown()).toBe(true))
 
         // user manually switches back to Flow
         screen.getByText('Flow').click()
@@ -149,7 +183,7 @@ describe('PowerFlowTabs auto-switch-once-per-episode', () => {
         // intervening -> intervening transition must not force the tab again
         emitLiveMetrics(baseStatus({ state: 'throttling' }))
         expect(screen.getByTestId('flow-view')).toBeInTheDocument()
-        expect(screen.queryByTestId('lb-view')).not.toBeInTheDocument()
+        expect(lbShown()).toBe(false)
     })
 
     it('auto-switches again once a new episode begins after recovery', async () => {
@@ -159,7 +193,7 @@ describe('PowerFlowTabs auto-switch-once-per-episode', () => {
         await screen.findByTestId('flow-view')
 
         emitLiveMetrics(baseStatus({ state: 'shedding' }))
-        expect(await screen.findByTestId('lb-view')).toBeInTheDocument()
+        await waitFor(() => expect(lbShown()).toBe(true))
 
         screen.getByText('Flow').click()
         expect(await screen.findByTestId('flow-view')).toBeInTheDocument()
@@ -170,7 +204,7 @@ describe('PowerFlowTabs auto-switch-once-per-episode', () => {
 
         // new episode starts -> auto-switch fires again
         emitLiveMetrics(baseStatus({ state: 'throttling' }))
-        expect(await screen.findByTestId('lb-view')).toBeInTheDocument()
+        await waitFor(() => expect(lbShown()).toBe(true))
     })
 })
 
@@ -182,7 +216,7 @@ describe('PowerFlowTabs warning dot', () => {
         await screen.findByTestId('flow-view')
 
         emitLiveMetrics(baseStatus({ state: 'shedding' }))
-        await screen.findByTestId('lb-view')
+        await waitFor(() => expect(lbShown()).toBe(true))
 
         // switch back to Flow while shedding is still active -> dot should show
         screen.getByText('Flow').click()
@@ -222,7 +256,7 @@ describe('PowerFlowTabs shedding provenance', () => {
             expect(screen.getByText('Load Balancer').closest('button')?.querySelector('span.bg-bad')).toBeFalsy()
         }
         emitLiveMetrics(baseStatus({ state: 'shedding', shed: [load(true)] }))
-        await screen.findByTestId('lb-view')
+        await waitFor(() => expect(lbShown()).toBe(true))
         screen.getByText('Flow').click()
         await screen.findByTestId('flow-view')
         expect(screen.getByText('Load Balancer').closest('button')?.querySelector('span.bg-bad')).toBeTruthy()
@@ -236,7 +270,7 @@ describe('PowerFlowTabs shedding provenance', () => {
         render(<PowerFlowTabs data={flowData} />)
         await screen.findByTestId('flow-view')
         emitLiveMetrics(baseStatus({ state: 'shedding', shed: [load(true), load(true, 'pump')] }))
-        await screen.findByTestId('lb-view')
+        await waitFor(() => expect(lbShown()).toBe(true))
         screen.getByText('Flow').click()
         await screen.findByTestId('flow-view')
         emitLiveMetrics(baseStatus({ state: 'shedding', shed: [load(false), load(true, 'pump')] }))

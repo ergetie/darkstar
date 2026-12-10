@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
+import FuseStatusChip from './FuseStatusChip'
 import LoadBalancerCompactView from './LoadBalancerCompactView'
 import type { LoadBalancerStatusResponse } from '../lib/api'
 
@@ -22,6 +23,7 @@ function baseStatus(overrides: Partial<LoadBalancerStatusResponse> = {}): LoadBa
 function renderView(status: LoadBalancerStatusResponse | null) {
     return render(
         <MemoryRouter>
+            <FuseStatusChip status={status} />
             <LoadBalancerCompactView status={status} />
         </MemoryRouter>,
     )
@@ -40,7 +42,7 @@ const ev = (
 })
 
 describe('LoadBalancerCompactView', () => {
-    it('shows a radar callout, hides the raw heat line and reports stale readings', () => {
+    it('reports stale readings, hides the raw heat line and mutes the point', () => {
         renderView(
             baseStatus({
                 phase_heat_percent: { 1: 0, 2: 10, 3: 0 },
@@ -50,9 +52,22 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('STALE')
-        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('STALE')
+        expect(screen.getByTestId('fuse-point-badge')).toHaveTextContent('[ STALE ]')
         expect(screen.queryByText(/^Fuse heat:/)).not.toBeInTheDocument()
-        expect(screen.getByRole('img', { name: /L2 5\.0 A, heat 10%/ })).toBeInTheDocument()
+        expect(screen.getByTestId('fuse-led-2')).toHaveAttribute('data-lit', '0')
+    })
+
+    it('puts Details next to the chips in the footer', () => {
+        renderView(baseStatus({ ev: [ev()] }))
+        const link = screen.getByRole('link', { name: 'Details →' })
+        expect(link.parentElement).toContainElement(screen.getByTestId('device-chip'))
+    })
+
+    it('shows only the status chip, with an accessible label and no title text', () => {
+        renderView(baseStatus())
+        const chip = screen.getByRole('status', { name: 'Fuse protection status' })
+        expect(chip).toHaveTextContent('NOMINAL')
+        expect(screen.queryByText(/fuse protection/i)).not.toBeInTheDocument()
     })
 
     it('shows a loading placeholder while status is null', () => {
@@ -60,10 +75,11 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByText(/Loading load balancer status/)).toBeInTheDocument()
     })
 
-    it('shows NOMINAL with the free amps of the worst phase and links to the Executor page', () => {
+    it('shows NOMINAL with an OK point and links to the Executor page', () => {
         renderView(baseStatus({ phase_current_a: { '1': 4, '2': 6.5, '3': 3 } }))
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('NOMINAL')
-        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · 13.5 A FREE')
+        expect(screen.getByTestId('fuse-point-badge')).toHaveTextContent('[ OK ]')
+        expect(screen.getByTestId('fuse-amps-2')).toHaveTextContent('6.5 A')
         expect(screen.getByRole('link', { name: 'Details →' })).toHaveAttribute('href', '/executor')
     })
 
@@ -73,7 +89,7 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByText(/Reduced 16A -> 10A/)).toBeInTheDocument()
     })
 
-    it('shows WATCHING HEAT while a phase heats up without intervention', () => {
+    it('shows WATCHING HEAT while a phase heats up, with its heat under the amps', () => {
         renderView(
             baseStatus({
                 phase_heat_percent: { 1: 5, 2: 50, 3: 5 },
@@ -82,31 +98,58 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('WATCHING HEAT')
-        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · HEAT 50%')
+        expect(screen.getByTestId('fuse-phase-2')).toHaveTextContent('heat 50%')
+        expect(screen.getByTestId('fuse-heat-track-2')).toHaveAttribute('data-state', 'normal')
     })
 
-    it('calls out amps over the rating and heat', () => {
+    it('shows a hazard badge, coral amps and a hot track at the heat action level and over the rating', () => {
         renderView(
             baseStatus({
                 main_fuse_a: 16,
                 phase_current_a: { '1': 4, '2': 17.5, '3': 2 },
-                phase_heat_percent: { 1: 0, 2: 50, 3: 0 },
+                phase_heat_percent: { 1: 0, 2: 60, 3: 0 },
                 phase_heat_state: { 1: 'cold', 2: 'heating', 3: 'cold' },
+                fuse_safety_percent: 60,
             }),
         )
-        expect(screen.getByTestId('fuse-radar-callout')).toHaveTextContent('L2 · +1.5 A OVER · HEAT 50%')
+        expect(screen.getByTestId('fuse-point-badge')).toHaveTextContent('HEAT 60% // OVERLOAD')
+        expect(screen.getByTestId('fuse-amps-2')).toHaveClass('text-bad')
+        expect(screen.getByTestId('fuse-amps-1')).not.toHaveClass('text-bad')
+        expect(screen.getByTestId('fuse-heat-track-2')).toHaveAttribute('data-state', 'hot')
     })
 
-    it('draws no heat arc for a heat of zero', () => {
-        const { container } = renderView(baseStatus({ phase_heat_percent: { 1: 0, 2: 0, 3: 0 } }))
-        // only the three faint tracks, no coloured arc layers
-        expect(container.querySelectorAll('path')).toHaveLength(3)
+    it('tags a phase over its rating with warn OVER RATING, not the hazard badge, while heat is below the safety level', () => {
+        renderView(
+            baseStatus({
+                main_fuse_a: 16,
+                phase_current_a: { '1': 4, '2': 16.9, '3': 2 },
+                phase_heat_percent: { 1: 0, 2: 10, 3: 0 },
+                phase_heat_state: { 1: 'cold', 2: 'cold', 3: 'cold' },
+                fuse_safety_percent: 80,
+            }),
+        )
+        const badge = screen.getByTestId('fuse-point-badge')
+        expect(badge).toHaveTextContent('[ OVER RATING ]')
+        expect(badge).toHaveAttribute('data-kind', 'over')
     })
 
-    it('renders one radar per point', () => {
+    it('draws an empty track when heat is not available', () => {
         renderView(baseStatus())
-        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(1)
-        expect(screen.getByText('L1', { selector: 'text' })).toBeInTheDocument()
+        expect(screen.getByTestId('fuse-heat-track-1')).toHaveAttribute('data-state', 'none')
+        expect(screen.queryByText(/^heat /)).not.toBeInTheDocument()
+    })
+
+    it('lights the LED bar against the rating', () => {
+        renderView(baseStatus({ main_fuse_a: 20, phase_current_a: { '1': 10, '2': 20, '3': 0 } }))
+        expect(screen.getByTestId('fuse-led-1')).toHaveAttribute('data-lit', '7')
+        expect(screen.getByTestId('fuse-led-2')).toHaveAttribute('data-lit', '14')
+        expect(screen.getByTestId('fuse-led-3')).toHaveAttribute('data-lit', '0')
+    })
+
+    it('renders one telemetry section with three phases per point', () => {
+        renderView(baseStatus())
+        expect(screen.getAllByTestId(/^fuse-phase-/)).toHaveLength(3)
+        expect(screen.getByTestId('lb-compact-point-main')).toBeInTheDocument()
     })
 
     it('lists devices as chips and highlights a cut charger', () => {
@@ -125,9 +168,9 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         const chips = screen.getAllByTestId('device-chip')
-        expect(chips[0]).toHaveTextContent('Tesla16→10 A')
+        expect(chips[0]).toHaveTextContent('Tesla•16→10 A')
         expect(chips[0]).toHaveAttribute('data-cut', 'true')
-        expect(chips[1]).toHaveTextContent('waterOFF')
+        expect(chips[1]).toHaveTextContent('water•OFF')
         expect(chips[1]).not.toHaveAttribute('data-cut')
     })
 
@@ -140,7 +183,7 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         const chips = screen.getAllByTestId('device-chip')
-        expect(chips.map((c) => c.textContent)).toEqual(['TeslaPAUSED', 'Battery10→7 kW', 'poolSHED'])
+        expect(chips.map((c) => c.textContent)).toEqual(['Tesla•PAUSED', 'Battery•10→7 kW', 'pool•SHED'])
         chips.forEach((c) => expect(c).toHaveAttribute('data-cut', 'true'))
     })
 
@@ -157,7 +200,7 @@ describe('LoadBalancerCompactView', () => {
         )
         const chips = screen.getAllByTestId('device-chip')
         expect(chips).toHaveLength(4)
-        expect(chips[0].parentElement?.parentElement).toHaveClass('flex-wrap')
+        expect(chips[0].parentElement).toHaveClass('flex-wrap')
         expect(screen.queryByText('+1')).not.toBeInTheDocument()
     })
 
@@ -187,14 +230,14 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         const chips = screen.getAllByTestId('device-chip')
-        expect(chips[0]).toHaveTextContent('Tesla8→6 A1P L2')
+        expect(chips[0]).toHaveTextContent('Tesla•8→6 A1P L2')
         expect(chips[0]).not.toHaveTextContent(/draws/)
-        expect(chips[1]).toHaveTextContent('ZoeFAIL-SAFE 6 A')
+        expect(chips[1]).toHaveTextContent('Zoe•FAIL-SAFE 6 A')
         expect(chips[1]).toHaveAttribute('data-cut', 'true')
-        expect(chips[2]).toHaveTextContent(/^waterON$/)
+        expect(chips[2]).toHaveTextContent(/^water•ON$/)
     })
 
-    it('shows the reason in a popover on hover, focus and tap', () => {
+    it('keeps chips non-interactive, with the reason as a title and a dot for running devices', () => {
         renderView(
             baseStatus({
                 ev: [
@@ -204,18 +247,19 @@ describe('LoadBalancerCompactView', () => {
                         state: 'throttling',
                         reason: 'Throttled to relieve Grid L2',
                     }),
+                    ev({ charger_id: 'b', charger_name: 'Zoe', setpoint_a: 10 }),
                 ],
             }),
         )
-        const chip = screen.getByTestId('device-chip')
-        fireEvent.pointerEnter(chip.parentElement!, { pointerType: 'mouse' })
-        expect(screen.getByRole('tooltip')).toHaveTextContent('Throttled to relieve Grid L2')
-        fireEvent.pointerLeave(chip.parentElement!, { pointerType: 'mouse' })
-        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
-        fireEvent.focus(chip)
-        expect(screen.getByRole('tooltip')).toBeInTheDocument()
-        fireEvent.blur(chip)
-        fireEvent.click(chip)
-        expect(screen.getByRole('tooltip')).toBeInTheDocument()
+        const chips = screen.getAllByTestId('device-chip')
+        expect(screen.queryByRole('button')).not.toBeInTheDocument()
+        expect(chips[0]).toHaveAttribute('title', 'Throttled to relieve Grid L2')
+        expect(chips[0].querySelector('.bg-lb-led')).toBeNull()
+        expect(chips[1].querySelector('.bg-lb-led')).not.toBeNull()
+    })
+
+    it('says so when no loads are controlled', () => {
+        renderView(baseStatus())
+        expect(screen.getByText('No controlled loads')).toBeInTheDocument()
     })
 })

@@ -74,6 +74,12 @@ export interface ConduitGraph {
     flowRoutes: FlowRoute[]
     activeNodeIds: Set<string>
     dominantSourceId: SourceTone | null
+    /** Stems drawn as active conduits, keyed `top:<x>` / `bot:<x>` (the idle base skips them). */
+    activeStems: Set<string>
+    /** Column x of every junction drawn as a chamfered corner (the idle bus is trimmed there). */
+    cornerXs: Set<number>
+    /** Chamfer size (px per axis). */
+    chamfer: number
 }
 
 export interface LedBarState {
@@ -116,7 +122,19 @@ const MODE_PRESETS: Record<
     compact: { padX: 10, padY: 10, colGap: 12, modH: 80, busGap: 46, cornerR: 8, bracketW: 6, bracketR: 5 },
 }
 
-const FLOW_THRESHOLD_KW = 0.08
+/** Horizontal inset (px) of the power-flow modules from the card edge at a measured width (0: not measured yet). */
+export function powerFlowPadX(containerWidth: number): number {
+    const width = containerWidth > 0 ? Math.round(containerWidth) : 460
+    return MODE_PRESETS[width >= 600 ? 'wide' : width >= 400 ? 'bento' : 'compact'].padX
+}
+
+/** A node counts as active (and shows its kW) above this power. */
+export const FLOW_ACTIVE_KW = 0.05
+/**
+ * Floor for one source->load share. It sits below FLOW_ACTIVE_KW so that the share of every active node is
+ * drawn: a node shown as active must never be left without its conduit.
+ */
+const FLOW_THRESHOLD_KW = FLOW_ACTIVE_KW / 5
 const SOURCE_TONES: SourceTone[] = ['solar', 'battery', 'grid']
 
 function isSourceTone(id: string): id is SourceTone {
@@ -137,7 +155,10 @@ export function computePowerFlowLayout(
     const preset = MODE_PRESETS[mode]
     const innerW = Math.max(180, width - 2 * preset.padX)
     const basisCols = Math.max(3, topIds.length, botIds.length)
-    const modW = Math.max(54, (innerW - (basisCols - 1) * preset.colGap) / basisCols)
+    // Whole-pixel geometry: an even module width and gap put every column centre, stem and the column
+    // spacing on integer pixels, so the backdrop grid can hit them exactly. Spare pixels centre the row.
+    const modW = Math.max(54, 2 * Math.floor((innerW - (basisCols - 1) * preset.colGap) / basisCols / 2))
+    const rowInset = Math.floor(Math.max(0, innerW - (basisCols * modW + (basisCols - 1) * preset.colGap)) / 2)
 
     const row1Top = preset.padY
     const row1Bottom = row1Top + preset.modH
@@ -155,12 +176,12 @@ export function computePowerFlowLayout(
         return ids.map((id, idx) => {
             let x: number
             if (count === basisCols) {
-                x = preset.padX + idx * (modW + preset.colGap)
+                x = preset.padX + rowInset + idx * (modW + preset.colGap)
             } else {
                 const rawCx = preset.padX + (innerW * (idx + 0.5)) / count
                 const minCx = preset.padX + modW / 2
                 const maxCx = width - preset.padX - modW / 2
-                const cx = Math.min(Math.max(rawCx, minCx), Math.max(minCx, maxCx))
+                const cx = Math.round(Math.min(Math.max(rawCx, minCx), Math.max(minCx, maxCx)))
                 x = cx - modW / 2
             }
             return {
@@ -223,8 +244,8 @@ interface IntervalFlow {
 }
 
 /**
- * Resolve active directional bus runs, non-overlapping rounded conduit paths grouped
- * by source tone, and smooth rounded flow dot routes from active flow pairs.
+ * Resolve active directional bus runs, non-overlapping conduit paths (45 degree chamfered corners)
+ * grouped by source tone, and flow marker routes from active flow pairs.
  */
 export function computeConduitGraph(
     pairs: readonly FlowPairInput[],
@@ -400,97 +421,95 @@ export function computeConduitGraph(
         segmentsByTone[tone].push(d)
     }
 
-    const hasTopCornerRight = new Set<number>()
-    const hasTopCornerLeft = new Set<number>()
-    const hasBotCornerRight = new Set<number>()
-    const hasBotCornerLeft = new Set<number>()
-
-    // 1. Draw active stems, curved corners at busY, and vertical pass-through bridges
+    // 1. Which stems exist and where the conduit really turns a single corner.
+    //    Arms meeting at a junction (x, busY): top stem, bottom stem, left bus interval, right bus interval.
+    //    Exactly one vertical + one horizontal arm is a corner (45 degree chamfer); every other combination
+    //    (T, cross, pass-through) is drawn plain, so a stem feeding both ways never gets a triangle.
+    interface StemInfo {
+        tone: SourceTone
+    }
+    const topStem = new Map<number, StemInfo>()
+    const botStem = new Map<number, StemInfo>()
     for (let i = 0; i < xs.length; i++) {
-        const x = xs[i]
         const leftInt = i > 0 ? intervals[i - 1] : null
         const rightInt = i < intervals.length ? intervals[i] : null
         const topBox = topByCol.get(i)
         const botBox = botByCol.get(i)
-        const directVert = directVerticalByCol.get(i)
+        const connectsVert = (directVerticalByCol.get(i)?.kw ?? 0) >= FLOW_THRESHOLD_KW
+        const noTones = { solar: 0, battery: 0, grid: 0 }
 
-        const topActive = topBox != null && activeNodeIds.has(topBox.id)
-        const botActive = botBox != null && activeNodeIds.has(botBox.id)
-
-        if (topBox && topActive) {
+        if (topBox && activeNodeIds.has(topBox.id)) {
             const topSource = nodeIsSource.has(topBox.id)
             const topLoad = nodeIsLoad.has(topBox.id)
             const connectsLeft =
                 leftInt != null && ((topSource && leftInt.dir === 'left') || (topLoad && leftInt.dir === 'right'))
             const connectsRight =
                 rightInt != null && ((topSource && rightInt.dir === 'right') || (topLoad && rightInt.dir === 'left'))
-            const connectsVert = directVert != null && directVert.kw >= FLOW_THRESHOLD_KW
-
             if (connectsLeft || connectsRight || connectsVert) {
-                const topTone = pickDominantTone(nodeSourceKwById.get(topBox.id) ?? { solar: 0, battery: 0, grid: 0 })
-                pushSeg(topTone, `M ${x} ${layout.row1Bottom} L ${x} ${busY - r}`)
-
-                if (connectsLeft && leftInt) {
-                    pushSeg(leftInt.tone, `M ${x - r} ${busY} Q ${x} ${busY} ${x} ${busY - r}`)
-                    hasTopCornerLeft.add(i)
-                }
-                if (connectsRight && rightInt) {
-                    pushSeg(rightInt.tone, `M ${x} ${busY - r} Q ${x} ${busY} ${x + r} ${busY}`)
-                    hasTopCornerRight.add(i)
-                }
+                topStem.set(i, { tone: pickDominantTone(nodeSourceKwById.get(topBox.id) ?? noTones) })
             }
         }
-
-        if (botBox && botActive) {
+        if (botBox && activeNodeIds.has(botBox.id)) {
             const botLoad = nodeIsLoad.has(botBox.id)
             const connectsLeft = leftInt != null && botLoad && leftInt.dir === 'right'
             const connectsRight = rightInt != null && botLoad && rightInt.dir === 'left'
-            const connectsVert = directVert != null && directVert.kw >= FLOW_THRESHOLD_KW
-
             if (connectsLeft || connectsRight || connectsVert) {
-                const botTone = pickDominantTone(nodeSourceKwById.get(botBox.id) ?? { solar: 0, battery: 0, grid: 0 })
-                pushSeg(botTone, `M ${x} ${busY + r} L ${x} ${layout.row2Top}`)
-
-                if (connectsLeft && leftInt) {
-                    pushSeg(leftInt.tone, `M ${x - r} ${busY} Q ${x} ${busY} ${x} ${busY + r}`)
-                    hasBotCornerLeft.add(i)
-                }
-                if (connectsRight && rightInt) {
-                    pushSeg(rightInt.tone, `M ${x + r} ${busY} Q ${x} ${busY} ${x} ${busY + r}`)
-                    hasBotCornerRight.add(i)
-                }
+                botStem.set(i, { tone: pickDominantTone(nodeSourceKwById.get(botBox.id) ?? noTones) })
             }
-        }
-
-        if (directVert && directVert.kw >= FLOW_THRESHOLD_KW) {
-            const vertTone = pickDominantTone(directVert.tones)
-            pushSeg(vertTone, `M ${x} ${busY - r} L ${x} ${busY + r}`)
         }
     }
 
-    // 2. Draw merged horizontal bus segments
-    const busRuns: BusRun[] = rawRuns.map((run) => {
-        const leftHasCorner = hasTopCornerRight.has(run.startCol) || hasBotCornerRight.has(run.startCol)
-        const rightHasCorner = hasTopCornerLeft.has(run.endCol) || hasBotCornerLeft.has(run.endCol)
-        const leftContinues =
-            run.startCol > 0 && intervals[run.startCol - 1] != null && intervals[run.startCol - 1]?.tone === run.tone
-        const rightContinues =
-            run.endCol < intervals.length && intervals[run.endCol] != null && intervals[run.endCol]?.tone === run.tone
-
-        const lineStart = leftHasCorner && !leftContinues ? run.x1 + r : run.x1
-        const lineEnd = rightHasCorner && !rightContinues ? run.x2 - r : run.x2
-        if (lineEnd - lineStart > 0.5) {
-            pushSeg(run.tone, `M ${lineStart} ${busY} L ${lineEnd} ${busY}`)
+    /** Column index -> the corner of its junction (absent for T, cross and pass-through junctions). */
+    const corners = new Map<number, { side: 'top' | 'bot'; dir: 'left' | 'right' }>()
+    for (let i = 0; i < xs.length; i++) {
+        const vertical = [topStem.has(i) ? 'top' : null, botStem.has(i) ? 'bot' : null].filter(
+            (v): v is 'top' | 'bot' => v !== null,
+        )
+        const horizontal = [
+            i > 0 && intervals[i - 1] ? 'left' : null,
+            i < intervals.length && intervals[i] ? 'right' : null,
+        ].filter((h): h is 'left' | 'right' => h !== null)
+        if (vertical.length === 1 && horizontal.length === 1) {
+            corners.set(i, { side: vertical[0], dir: horizontal[0] })
         }
+    }
 
-        return {
-            x1: run.x1,
-            x2: run.x2,
-            dir: run.dir,
-            tone: run.tone,
-            kw: run.kw,
+    // 2. Draw every stem and bus interval up to the exact junction point (or its chamfer), so conduits that
+    //    meet join without a gap.
+    for (let i = 0; i < xs.length; i++) {
+        const x = xs[i]
+        const corner = corners.get(i)
+        const top = topStem.get(i)
+        const bot = botStem.get(i)
+        const topEnd = corner?.side === 'top' ? busY - r : busY
+        const botEnd = corner?.side === 'bot' ? busY + r : busY
+        if (top) pushSeg(top.tone, `M ${x} ${layout.row1Bottom} L ${x} ${topEnd}`)
+        if (bot) pushSeg(bot.tone, `M ${x} ${botEnd} L ${x} ${layout.row2Top}`)
+        if (corner) {
+            const interval = corner.dir === 'left' ? intervals[i - 1] : intervals[i]
+            if (interval) {
+                const hx = corner.dir === 'left' ? x - r : x + r
+                const vy = corner.side === 'top' ? busY - r : busY + r
+                pushSeg(interval.tone, `M ${hx} ${busY} L ${x} ${vy}`)
+            }
         }
-    })
+    }
+    for (const interval of intervals) {
+        if (!interval) continue
+        const startCorner = corners.get(interval.k)
+        const endCorner = corners.get(interval.k + 1)
+        const start = startCorner?.dir === 'right' ? interval.x1 + r : interval.x1
+        const end = endCorner?.dir === 'left' ? interval.x2 - r : interval.x2
+        if (end - start > 0.5) pushSeg(interval.tone, `M ${start} ${busY} L ${end} ${busY}`)
+    }
+
+    const busRuns: BusRun[] = rawRuns.map((run) => ({
+        x1: run.x1,
+        x2: run.x2,
+        dir: run.dir,
+        tone: run.tone,
+        kw: run.kw,
+    }))
 
     // 3. Build smooth rounded FlowRoute paths for animated dots strictly on active conduits
     const flowRoutes: FlowRoute[] = []
@@ -541,17 +560,20 @@ export function computeConduitGraph(
         const lx = lBox.cx
         const sExitY = sBox.row === 'top' ? layout.row1Bottom : layout.row2Top
         const lExitY = lBox.row === 'top' ? layout.row1Bottom : layout.row2Top
-        const sBusEdgeY = sBox.row === 'top' ? busY - r : busY + r
-        const lBusEdgeY = lBox.row === 'top' ? busY - r : busY + r
-        const xAfterFirstCorner = goRight ? sx + r : sx - r
-        const xBeforeSecondCorner = goRight ? lx - r : lx + r
+        // A chamfer only where the drawn conduit really turns a single corner; a T-junction stays square.
+        const sChamfer = corners.has(sIdx)
+        const lChamfer = corners.has(lIdx)
+        const sBusEdgeY = sChamfer ? (sBox.row === 'top' ? busY - r : busY + r) : busY
+        const lBusEdgeY = lChamfer ? (lBox.row === 'top' ? busY - r : busY + r) : busY
+        const xAfterFirstCorner = sChamfer ? (goRight ? sx + r : sx - r) : sx
+        const xBeforeSecondCorner = lChamfer ? (goRight ? lx - r : lx + r) : lx
 
         const pathD = [
             `M ${sx} ${sExitY}`,
             `L ${sx} ${sBusEdgeY}`,
-            `Q ${sx} ${busY} ${xAfterFirstCorner} ${busY}`,
+            `L ${xAfterFirstCorner} ${busY}`,
             `L ${xBeforeSecondCorner} ${busY}`,
-            `Q ${lx} ${busY} ${lx} ${lBusEdgeY}`,
+            `L ${lx} ${lBusEdgeY}`,
             `L ${lx} ${lExitY}`,
         ].join(' ')
 
@@ -597,6 +619,12 @@ export function computeConduitGraph(
         flowRoutes,
         activeNodeIds,
         dominantSourceId,
+        activeStems: new Set([
+            ...[...topStem.keys()].map((i) => `top:${xs[i]}`),
+            ...[...botStem.keys()].map((i) => `bot:${xs[i]}`),
+        ]),
+        cornerXs: new Set([...corners.keys()].map((i) => xs[i])),
+        chamfer: r,
     }
 }
 
@@ -656,8 +684,7 @@ export function computeLedBar(id: ModuleId, data: PowerFlowData, systemConfig?: 
         const rawFrac = exact - litCells
         const fractionalFill = litCells < LED_CELLS && rawFrac >= 0.04 ? rawFrac : 0
         const showMarker = exact > 0 && exact < LED_CELLS
-        const dimmed = Math.abs(data.battery.kw) <= 0.05
-        return { litCells, fractionalFill, showMarker, dimmed }
+        return { litCells, fractionalFill, showMarker, dimmed: false }
     }
 
     const absKw =
@@ -671,7 +698,7 @@ export function computeLedBar(id: ModuleId, data: PowerFlowData, systemConfig?: 
                   ? Math.max(0, data.water.kw)
                   : Math.max(0, data.ev?.kw ?? 0)
 
-    if (absKw <= 0.05) {
+    if (absKw <= FLOW_ACTIVE_KW) {
         return { litCells: 0, fractionalFill: 0, showMarker: false, dimmed: true }
     }
 
@@ -694,7 +721,7 @@ export function deriveModuleDisplay(
     switch (id) {
         case 'solar': {
             const kw = Math.max(0, data.solar.kw)
-            const isActive = kw > 0.05
+            const isActive = kw > FLOW_ACTIVE_KW
             return {
                 id,
                 titleLeft: 'SOLAR',
@@ -713,8 +740,8 @@ export function deriveModuleDisplay(
         case 'battery': {
             const raw = data.battery.kw
             const kw = Math.abs(raw)
-            const discharging = raw > 0.05
-            const charging = raw < -0.05
+            const discharging = raw > FLOW_ACTIVE_KW
+            const charging = raw < -FLOW_ACTIVE_KW
             const isActive = discharging || charging
             const soc = Math.max(0, Math.min(100, Number.isFinite(data.battery.soc) ? data.battery.soc : 0))
 
@@ -738,14 +765,14 @@ export function deriveModuleDisplay(
                 statusRight: isActive ? `${kw.toFixed(1)} kW` : 'STANDBY',
                 isGridStandby: false,
                 isActive,
-                dimmed: !isActive,
+                dimmed: false,
             }
         }
         case 'grid': {
             const raw = data.grid.kw
             const kw = Math.abs(raw)
-            const importing = raw > 0.05
-            const exporting = raw < -0.05
+            const importing = raw > FLOW_ACTIVE_KW
+            const exporting = raw < -FLOW_ACTIVE_KW
             const isActive = importing || exporting
             const kwh = exporting ? data.grid.exportKwh : data.grid.importKwh
 
@@ -774,7 +801,7 @@ export function deriveModuleDisplay(
         }
         case 'house': {
             const kw = Math.max(0, data.house.kw)
-            const isActive = kw > 0.05
+            const isActive = kw > FLOW_ACTIVE_KW
             return {
                 id,
                 titleLeft: 'HOUSE',
@@ -792,7 +819,7 @@ export function deriveModuleDisplay(
         }
         case 'water': {
             const kw = Math.max(0, data.water.kw)
-            const isActive = kw > 0.05
+            const isActive = kw > FLOW_ACTIVE_KW
             return {
                 id,
                 titleLeft: 'WATER',
@@ -813,7 +840,7 @@ export function deriveModuleDisplay(
         }
         case 'ev': {
             const kw = Math.max(0, data.ev?.kw ?? 0)
-            const isActive = kw > 0.05
+            const isActive = kw > FLOW_ACTIVE_KW
             const evConnected = evView != null && evView.state !== 'unplugged'
 
             let statusLeft = 'STANDBY'

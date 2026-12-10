@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ConnectionState, getConnectionState, getSocket, subscribeConnection } from './socket'
+import { ConnectionState, getConnectionState, getSocket, requestSnapshot, subscribeConnection } from './socket'
 
 export const useSocket = (event: string, callback: (data: unknown) => void) => {
     // Store the latest callback in a ref so we don't have to re-subscribe on every render
@@ -21,6 +21,7 @@ export const useSocket = (event: string, callback: (data: unknown) => void) => {
         }
 
         socket.on(event, handleEvent)
+        requestSnapshot(event)
 
         return () => {
             socket.off(event, handleEvent)

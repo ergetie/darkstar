@@ -8,7 +8,8 @@ import type {
     ProtectionHistoryPoint,
     ProtectionHistorySample,
 } from './api'
-import { HEAT_WATCH_PERCENT, type BadgeTone, type RadarTone } from './fuseRadar'
+import { HEAT_WATCH_PERCENT, type RadarTone } from './fuseRadar'
+import { sampleAgeSeconds } from './statusAge'
 
 /** Pure helpers of the Executor load balancer panel: text, badges, chart series, lanes and chips. */
 
@@ -51,39 +52,13 @@ export function deviceName(key: string, status: LoadBalancerStatusResponse): str
     return id
 }
 
-// ---- badges ----
-export type PointBadge = { label: string; tone: BadgeTone }
-
-/** Age (s) of the point's last heat sample, or null when unknown. */
-export function pointSampleAge(point: LoadBalancerPointStatus, nowMs: number): number | null {
-    const at = point.heat_sampled_at ? Date.parse(point.heat_sampled_at) : NaN
-    return Number.isFinite(at) ? Math.max(0, (nowMs - at) / 1000) : null
-}
-
-/**
- * Badges of a point: RELIEVING with the relief amps, WORST (only with several points),
- * STALE with the silent phases and age; OK when there is nothing else to say.
- */
-export function pointBadges(
+/** Age (s) of the point's last heat sample on the backend clock (see statusAge), or null when unknown. */
+export function pointSampleAge(
+    status: LoadBalancerStatusResponse,
     point: LoadBalancerPointStatus,
-    opts: { stale: boolean; multiple: boolean; nowMs: number },
-): PointBadge[] {
-    const badges: PointBadge[] = []
-    if (point.relief_active) {
-        const amps = point.relief_a && point.relief_a > 0 ? ` −${num(point.relief_a)} A` : ''
-        badges.push({ label: `RELIEVING${amps}`, tone: 'coral' })
-    }
-    if (opts.multiple && point.worst) badges.push({ label: 'WORST', tone: 'gold' })
-    if (opts.stale) {
-        const phases = (point.stale_phases ?? []).map((p) => `L${p}`).join(' ')
-        const age = pointSampleAge(point, opts.nowMs)
-        badges.push({
-            label: `STALE${phases ? ` · ${phases} NO UPDATE` : ''}${age !== null ? ` ${shortAge(age).toUpperCase()}` : ''}`,
-            tone: 'muted',
-        })
-    }
-    if (badges.length === 0) badges.push({ label: 'OK', tone: 'mint' })
-    return badges
+    nowMs: number,
+): number | null {
+    return sampleAgeSeconds(status, point.heat_sampled_at, nowMs)
 }
 
 // ---- reason line ----
@@ -152,7 +127,7 @@ export function reasonLine(
     if (stalePoints.length > 0) {
         const p = stalePoints[0]
         const phases = (p.stale_phases ?? []).map((n) => `L${n}`).join(' and ')
-        const age = pointSampleAge(p, nowMs)
+        const age = pointSampleAge(status, p, nowMs)
         const failsafe = status.ev.filter((e) => e.state === 'stale_fallback')
         const tail =
             failsafe.length > 0
@@ -189,6 +164,12 @@ export function reasonLine(
         return [
             { text: `Relieving ${lead}`, tone: 'coral', strong: true },
             { text: ` — ${base || fallback || 'limiting loads'}.${heatText}` },
+        ]
+    }
+    if (rating > 0 && amps > rating) {
+        return [
+            { text: `${lead} ${num(amps - rating)} A over rating`, tone: 'gold', strong: true },
+            { text: ` — ${heatText ? heatText.trim() : 'no heat building yet.'}` },
         ]
     }
     const free = rating > 0 ? `${num(rating - amps)} A free` : 'no rating set'

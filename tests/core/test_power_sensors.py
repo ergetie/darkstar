@@ -402,6 +402,7 @@ class TestDriftGuards:
         "backend/core/water_progress.py",  # carries a reported unit across history states
         "executor/engine.py",  # grid phase sensor classification (A or W/kW) and EV phase
         "executor/load_balancer.py",  # phase sensor unit classification
+        "executor/phase_readings.py",  # protection-point phase sensor reading (moved from engine.py)
     }
 
     def test_no_module_reads_power_units_outside_the_resolver(self):

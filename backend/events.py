@@ -1,5 +1,6 @@
 import logging
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from backend.core.websockets import ws_manager
 
@@ -52,10 +53,54 @@ def emit_ha_entity_change(entity_id: str, state: str, attributes: dict[str, Any]
 async def handle_connect(sid: str, environ: dict[str, Any]):
     logger.info(f"🔌 Client connected: {sid}")
     # Send cached state
-    if _LATEST_METRICS:
-        await ws_manager.emit("live_metrics", _LATEST_METRICS, to=sid)
-    if _LATEST_STATUS:
-        await ws_manager.emit("executor_status", _LATEST_STATUS, to=sid)
+    await send_snapshot(sid)
+
+
+# Events a client may ask a replay of (what a fresh connect receives).
+SNAPSHOT_EVENTS = ("live_metrics", "executor_status")
+
+
+def snapshot_payloads(events: Any = None) -> dict[str, dict[str, Any]]:
+    """Current cached payload per replayable event (empty caches are omitted).
+
+    `load_balancing` is re-stamped with the send time so the client can age it
+    against the server clock instead of its own.
+    """
+    wanted = (
+        [e for e in cast("list[Any]", events) if e in SNAPSHOT_EVENTS]
+        if isinstance(events, (list, tuple))
+        else list(SNAPSHOT_EVENTS)
+    )
+    payloads: dict[str, dict[str, Any]] = {}
+    if "live_metrics" in wanted and _LATEST_METRICS:
+        metrics = dict(_LATEST_METRICS)
+        balancing = metrics.get("load_balancing")
+        if isinstance(balancing, dict):
+            metrics["load_balancing"] = {
+                **balancing,
+                "server_now": datetime.now(UTC).isoformat(),
+            }
+        payloads["live_metrics"] = metrics
+    if "executor_status" in wanted and _LATEST_STATUS:
+        payloads["executor_status"] = dict(_LATEST_STATUS)
+    return payloads
+
+
+async def send_snapshot(sid: str, events: Any = None) -> list[str]:
+    """Replay the cached live state to one client; returns the events sent."""
+    payloads = snapshot_payloads(events)
+    for event, payload in payloads.items():
+        await ws_manager.emit(event, payload, to=sid)
+    return list(payloads)
+
+
+@ws_manager.sio.on("request_snapshot")  # pyright: ignore [reportUnknownMemberType, reportUntypedFunctionDecorator]
+async def handle_request_snapshot(sid: str, data: Any = None) -> dict[str, Any]:
+    """A client that (re)starts listening asks for the current state: deltas are
+    pushed on change only, so a late listener would otherwise miss quiet values."""
+    events = cast("dict[str, Any]", data).get("events") if isinstance(data, dict) else None
+    sent = await send_snapshot(sid, events)
+    return {"ok": True, "sent": sent}
 
 
 @ws_manager.sio.on("disconnect")  # pyright: ignore [reportUnknownMemberType, reportUntypedFunctionDecorator]

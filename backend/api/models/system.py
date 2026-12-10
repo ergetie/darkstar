@@ -26,6 +26,7 @@ class StatusResponse(BaseModel):
     ev_kw: float = 0.0
     ev_plugged_in: bool = False
     ev_chargers: list[dict[str, Any]] = []
+    water_kw: float = 0.0
 
 
 class LogInfoResponse(BaseModel):

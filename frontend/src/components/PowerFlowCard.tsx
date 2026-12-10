@@ -16,6 +16,7 @@ import {
     LED_CELLS,
     computeConduitGraph,
     computeLedBar,
+    FLOW_ACTIVE_KW,
     computePowerFlowLayout,
     deriveModuleDisplay,
     type FlowRoute,
@@ -25,6 +26,14 @@ import {
     type ModuleId,
     type SourceTone,
 } from '../lib/powerFlowGeometry'
+import {
+    MODULE_TYPE,
+    VALUE_ICON_EM,
+    VALUE_ICON_GAP_PX,
+    secondaryValueSize,
+    splitValueUnit,
+    statusLineSize,
+} from '../lib/powerFlowType'
 
 interface PowerFlowCardProps {
     data: PowerFlowData
@@ -114,6 +123,39 @@ const DOT_RADII: Record<LayoutMode, { core: number; halo: number }> = {
     compact: { core: 2.8, halo: 4.0 },
 }
 
+// ---- Flow marker: 'chevron' (trial) or 'dot' (previous look). Change this one line to switch back. ----
+type FlowMarker = 'chevron' | 'dot'
+const FLOW_MARKER = 'chevron' as FlowMarker
+/** Chevron: tip at +tipX, tails at -tipX, +-halfHeight (apex about 80 degrees), drawn around the path point. */
+const CHEVRON = { halfHeight: 4, tipX: 2.4, stroke: 1.8, haloStroke: 5 }
+
+// ---- Glow tuning (dark mode only): a crisp bright core, a tight glow hugging it, a faint wide light wash ----
+/** Idle base bus and stems (px): must read clearly above the backdrop grid. */
+const IDLE_LINE_WIDTH = 2
+/** Crisp core line (unfiltered). */
+const CONDUIT_CORE = { width: 2.5 }
+/**
+ * Tight glow hugging the line (stroke width px, opacity 0..1, blur stdDeviation px).
+ * A larger blur also lowers the visible peak, so judge brightness by both values together.
+ */
+const CONDUIT_GLOW = { width: 5, opacity: 0.46, blur: 5 }
+/** Padding (px) of the tight-glow filter region: 3x blur plus half the stroke width. */
+const CONDUIT_FILTER_PAD = 3 * CONDUIT_GLOW.blur + CONDUIT_GLOW.width / 2
+/** Faint wide, very blurred wash along active conduits. */
+const CONDUIT_HALO = { width: 44, opacity: 0.045, blur: 30 }
+/** Padding of the wash filter region: 3x blur plus half the stroke width, so nothing clips. */
+const CONDUIT_HALO_PAD = 3 * CONDUIT_HALO.blur + CONDUIT_HALO.width / 2
+/** Opacity of the flow markers' own tight glow (same treatment as the conduits). */
+const MARKER_GLOW_OPACITY = 0.46
+/** Wash behind each active module (fainter than the conduit wash): peak opacity and px reached past the box. */
+const NODE_GLOW = { opacity: 0.0425, spread: 120 }
+
+/** Smooth radial falloff (no visible edge) from the module colour to transparent. */
+function nodeGlowGradient(color: string): string {
+    const mix = (pct: number) => `color-mix(in srgb, ${color} ${pct}%, transparent)`
+    return `radial-gradient(closest-side, ${color} 0%, ${mix(60)} 25%, ${mix(25)} 50%, ${mix(7)} 78%, transparent 100%)`
+}
+
 const TOP_ORDER = ['solar', 'battery', 'grid'] as const
 const BOT_ORDER = ['house', 'water', 'ev'] as const
 
@@ -167,24 +209,48 @@ export function partitionFlow(data: PowerFlowData, enabledIds: Set<string>): { s
     const sources: Entity[] = []
     const loads: Entity[] = []
 
-    if (enabledIds.has('solar') && data.solar.kw > 0.05)
+    if (enabledIds.has('solar') && data.solar.kw > FLOW_ACTIVE_KW)
         sources.push({ id: 'solar', kw: data.solar.kw, color: COLORS.solar })
-    if (enabledIds.has('battery') && data.battery.kw > 0.05)
+    if (enabledIds.has('battery') && data.battery.kw > FLOW_ACTIVE_KW)
         sources.push({ id: 'battery', kw: data.battery.kw, color: COLORS.battery })
-    if (enabledIds.has('grid') && data.grid.kw > 0.05)
+    if (enabledIds.has('grid') && data.grid.kw > FLOW_ACTIVE_KW)
         sources.push({ id: 'grid', kw: data.grid.kw, color: COLORS.grid })
 
-    if (data.house.kw > 0.05) loads.push({ id: 'house', kw: data.house.kw, color: COLORS.house })
-    if (enabledIds.has('water') && data.water.kw > 0.05)
+    if (data.house.kw > FLOW_ACTIVE_KW) loads.push({ id: 'house', kw: data.house.kw, color: COLORS.house })
+    if (enabledIds.has('water') && data.water.kw > FLOW_ACTIVE_KW)
         loads.push({ id: 'water', kw: data.water.kw, color: COLORS.water })
-    if (enabledIds.has('ev') && (data.ev?.kw ?? 0) > 0.05) loads.push({ id: 'ev', kw: data.ev!.kw, color: COLORS.ev })
+    if (enabledIds.has('ev') && (data.ev?.kw ?? 0) > FLOW_ACTIVE_KW)
+        loads.push({ id: 'ev', kw: data.ev!.kw, color: COLORS.ev })
 
-    if (enabledIds.has('battery') && data.battery.kw < -0.05)
+    if (enabledIds.has('battery') && data.battery.kw < -FLOW_ACTIVE_KW)
         loads.push({ id: 'battery', kw: -data.battery.kw, color: COLORS.battery })
-    if (enabledIds.has('grid') && data.grid.kw < -0.05)
+    if (enabledIds.has('grid') && data.grid.kw < -FLOW_ACTIVE_KW)
         loads.push({ id: 'grid', kw: -data.grid.kw, color: COLORS.grid })
 
     return { sources, loads }
+}
+
+/**
+ * Splits every load across the sources in proportion to their power. Tiny shares are dropped as noise, but
+ * every source and load keeps at least its largest share: a node shown as active always has its conduit.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
+export function allocatePairs(sources: Entity[], loads: Entity[]): { src: Entity; load: Entity; kw: number }[] {
+    const totalSrc = sources.reduce((s, x) => s + x.kw, 0)
+    if (!(totalSrc > 0)) return []
+    const all = loads.flatMap((load) => sources.map((src) => ({ src, load, kw: load.kw * (src.kw / totalSrc) })))
+    const keep = new Set(all.filter((p) => p.kw >= FLOW_ACTIVE_KW))
+    const largest = (match: (p: (typeof all)[number]) => boolean) =>
+        all.filter(match).reduce<(typeof all)[number] | null>((b, p) => (b == null || p.kw > b.kw ? p : b), null)
+    for (const src of sources) {
+        const best = largest((p) => p.src === src)
+        if (best) keep.add(best)
+    }
+    for (const load of loads) {
+        const best = largest((p) => p.load === load)
+        if (best) keep.add(best)
+    }
+    return all.filter((p) => keep.has(p))
 }
 
 // =============================================================================
@@ -218,12 +284,41 @@ function FlowRouteDots({
                         '--pf-flow-delay': `${-(i / dotCount) * duration}s`,
                     } as CSSProperties
 
+                    if (FLOW_MARKER === 'chevron') {
+                        const chevronD = `M ${-CHEVRON.tipX} ${-CHEVRON.halfHeight} L ${CHEVRON.tipX} 0 L ${-CHEVRON.tipX} ${CHEVRON.halfHeight}`
+                        return (
+                            <g key={`${route.key}-${i}`}>
+                                <path
+                                    d={chevronD}
+                                    fill="none"
+                                    stroke={toneColors.glow}
+                                    strokeWidth={CHEVRON.haloStroke}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    opacity={MARKER_GLOW_OPACITY}
+                                    filter={`url(#${glowFilterId})`}
+                                    className="pf-glow pf-flow-dot"
+                                    style={dotStyle}
+                                />
+                                <path
+                                    d={chevronD}
+                                    fill="none"
+                                    stroke={toneColors.core}
+                                    strokeWidth={CHEVRON.stroke}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    className="pf-flow-dot"
+                                    style={dotStyle}
+                                />
+                            </g>
+                        )
+                    }
                     return (
                         <g key={`${route.key}-${i}`}>
                             <circle
                                 r={radii.halo}
                                 fill={toneColors.glow}
-                                opacity={0.45}
+                                opacity={MARKER_GLOW_OPACITY}
                                 filter={`url(#${glowFilterId})`}
                                 className="pf-glow pf-flow-dot"
                                 style={dotStyle}
@@ -279,32 +374,33 @@ function TelemetryModule({
     const titleSepColor = active ? 'rgb(var(--color-pf-sep))' : 'rgb(var(--color-pf-idle-title))'
     const kwColor = active ? palette.core : 'rgb(var(--color-pf-idle-val))'
 
+    // The battery's and a connected car's state of charge stays in full colour while the node is idle
     const secondaryColor =
         display.id === 'ev' && evView
             ? (EV_ICON_COLORS[evView.state] ?? 'rgb(var(--color-pf-idle-status))')
-            : active
+            : active || display.id === 'battery'
               ? palette.core
-              : 'rgb(var(--color-pf-idle-title))'
+              : kwColor
 
     const statusLeftColor = active ? palette.core : 'rgb(var(--color-pf-idle-status))'
     const statusRightColor = display.id === 'solar' && active ? 'rgb(var(--color-pf-solar-sub))' : statusLeftColor
     const statusSepColor = display.id === 'solar' && active ? 'rgb(var(--color-pf-sep))' : statusLeftColor
 
     const padding = mode === 'wide' ? '8px 13px 7px 13px' : mode === 'bento' ? '6px 8px 5px 8px' : '5px 6px 5px 6px'
-    const titleSize = mode === 'wide' ? 10.5 : mode === 'bento' ? 8.5 : 7.5
     const titleTracking = mode === 'wide' ? '0.08em' : mode === 'bento' ? '0.04em' : '0.03em'
-    const kwSize = mode === 'wide' ? 18 : mode === 'bento' ? 13.5 : 11.5
-    const kwUnitSize = mode === 'wide' ? 14 : mode === 'bento' ? 10.5 : 8.5
-    const longSecondary = display.secondaryValue.length > 7
-    const secSize = mode === 'wide' ? 11 : mode === 'bento' ? (longSecondary ? 7.5 : 9) : longSecondary ? 7 : 8
+    const { titleSize, kwSize, kwUnitSize, unitPullEm, statusTrackingEm } = MODULE_TYPE[mode]
+    const hasEvIcon = display.id === 'ev' && evView != null
+    // Narrow modules need the room: "44% → 80%" loses the spaces around its arrow there
+    const secondaryText = mode === 'wide' ? display.secondaryValue : display.secondaryValue.replace(' → ', '→')
+    const secSize = secondaryValueSize(mode, box.width, display.kwText, secondaryText, hasEvIcon)
+    const secondary = splitValueUnit(secondaryText)
     const ledH = mode === 'wide' ? 11 : mode === 'bento' ? 8.5 : 7.5
     const ledGap = mode === 'wide' ? 3 : mode === 'bento' ? 2 : 1.5
-    const statusSize = mode === 'wide' ? 9 : mode === 'bento' ? 7.5 : 7
-    const statusTracking = mode === 'wide' ? '0.06em' : mode === 'bento' ? '0.04em' : '0.02em'
-    const iconSize = mode === 'wide' ? 9.5 : mode === 'bento' ? (longSecondary ? 7 : 8) : 7
+    const statusSize = statusLineSize(mode, box.width)
+    const iconSize = secSize * VALUE_ICON_EM
     const sepMargin = mode === 'wide' ? 'mx-1' : 'mx-0.5'
 
-    // Idle battery still renders its SoC bar softly so charge level remains readable without looking active
+    // The idle battery's SoC bar is drawn softly so the charge level is readable without looking active
     const idleBatterySoc = display.id === 'battery' && !active
     const litColor = idleBatterySoc ? 'rgb(var(--color-pf-battery) / 0.35)' : palette.core
     const dimColor = active ? palette.dim : 'rgb(var(--color-pf-led-idle))'
@@ -403,7 +499,10 @@ function TelemetryModule({
                         }}
                     >
                         {display.kwText}{' '}
-                        <span className="font-semibold" style={{ fontSize: `${kwUnitSize}px` }}>
+                        <span
+                            className="font-semibold"
+                            style={{ fontSize: `${kwUnitSize}px`, marginLeft: `${-unitPullEm * kwSize}px` }}
+                        >
                             kW
                         </span>
                     </div>
@@ -413,7 +512,7 @@ function TelemetryModule({
                             <div
                                 data-testid="ev-node-sub"
                                 data-ev-state={evView.state}
-                                className="flex items-center gap-0.5 font-medium tabular-nums min-w-0 truncate"
+                                className="font-bold tracking-tight tabular-nums min-w-0 whitespace-nowrap"
                                 style={{
                                     fontSize: `${secSize}px`,
                                     lineHeight: `${secSize + 3}px`,
@@ -425,20 +524,35 @@ function TelemetryModule({
                                     color={EV_ICON_COLORS[evView.state] ?? MUTED}
                                     strokeWidth={2.2}
                                     aria-hidden="true"
-                                    className="shrink-0"
+                                    className="inline-block align-[-0.1em]"
+                                    style={{ marginRight: `${VALUE_ICON_GAP_PX}px` }}
                                 />
-                                <span className="truncate">{evView.text}</span>
+                                {secondaryText}
                             </div>
                         ) : (
                             <div
-                                className="font-medium tabular-nums min-w-0 truncate"
+                                className="font-bold tracking-tight tabular-nums min-w-0 whitespace-nowrap"
                                 style={{
                                     fontSize: `${secSize}px`,
                                     lineHeight: `${secSize + 3}px`,
                                     color: secondaryColor,
                                 }}
                             >
-                                {display.secondaryValue}
+                                {secondary.value}
+                                {secondary.unit && (
+                                    <>
+                                        {' '}
+                                        <span
+                                            className="font-semibold"
+                                            style={{
+                                                fontSize: `${(secSize * kwUnitSize) / kwSize}px`,
+                                                marginLeft: `${-unitPullEm * secSize}px`,
+                                            }}
+                                        >
+                                            {secondary.unit}
+                                        </span>
+                                    </>
+                                )}
                             </div>
                         )
                     ) : null}
@@ -509,7 +623,7 @@ function TelemetryModule({
                     style={{
                         fontSize: `${statusSize}px`,
                         lineHeight: `${statusSize + 2}px`,
-                        letterSpacing: statusTracking,
+                        letterSpacing: `${statusTrackingEm}em`,
                     }}
                 >
                     {display.isGridStandby ? (
@@ -541,6 +655,7 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
     const uid = useId().replace(/:/g, '')
     const glowFilterId = `${uid}-pf-glow`
     const dotGlowFilterId = `${uid}-pf-dot-glow`
+    const haloFilterId = `${uid}-pf-halo`
     const [containerRef, measuredWidth] = useElementWidth<HTMLDivElement>()
     const [showEvTooltip, setShowEvTooltip] = useState(false)
 
@@ -641,20 +756,7 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
     const botSlots = useMemo(() => BOT_ORDER.filter((id) => enabledIds.has(id)), [enabledIds])
 
     const { sources, loads } = useMemo(() => partitionFlow(data, enabledIds), [data, enabledIds])
-    const totalSrc = sources.reduce((s, x) => s + x.kw, 0)
-
-    const pairs = useMemo(() => {
-        const result: { src: Entity; load: Entity; kw: number }[] = []
-        if (totalSrc > 0) {
-            for (const load of loads) {
-                for (const src of sources) {
-                    const kw = load.kw * (src.kw / totalSrc)
-                    if (kw >= 0.1) result.push({ src, load, kw })
-                }
-            }
-        }
-        return result
-    }, [sources, loads, totalSrc])
+    const pairs = useMemo(() => allocatePairs(sources, loads), [sources, loads])
 
     const layout = useMemo(
         () => computePowerFlowLayout(measuredWidth, topSlots, botSlots),
@@ -667,6 +769,18 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
     )
 
     const allBoxes = useMemo(() => [...layout.topBoxes, ...layout.botBoxes], [layout])
+
+    // Read by the Dashboard card to align its backdrop grid: bus line, middle column and column spacing, all
+    // in stage pixels and always in the same commit as the layout they describe.
+    const stageDataset = useMemo(() => {
+        const xs = allBoxes.map((b) => b.cx)
+        if (xs.length === 0) return {}
+        return {
+            'data-pf-bus-y': layout.busY,
+            'data-pf-center-x': (Math.min(...xs) + Math.max(...xs)) / 2,
+            'data-pf-column-spacing': layout.modW + layout.colGap,
+        }
+    }, [allBoxes, layout])
 
     const displayById = useMemo(() => {
         const map: Partial<Record<ModuleId, ModuleDisplay>> = {}
@@ -692,52 +806,27 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
         if (xs.length === 0) return null
         const minX = Math.min(...xs)
         const maxX = Math.max(...xs)
-        const minSpan = Math.min(
-            ...(xs.length > 1
-                ? xs
-                      .slice()
-                      .sort((a, b) => a - b)
-                      .filter((v, i, arr) => i === 0 || v - arr[i - 1] > 0.5)
-                      .map((v, i, arr) => (i > 0 ? v - arr[i - 1] : Infinity))
-                : [layout.cornerR * 2]),
-        )
-        const r = Math.min(layout.cornerR, Math.max(4, minSpan * 0.42), layout.busGap * 0.42)
         const busY = layout.busY
 
+        // The idle base is a plain rail (square T junctions); stems that are active are drawn by the conduits,
+        // and the rail is trimmed where an active chamfered corner takes over.
+        const { activeStems, cornerXs, chamfer } = conduitGraph
         const stems: string[] = []
         for (const box of layout.topBoxes) {
-            if (maxX - minX > 1 && Math.abs(box.cx - minX) < 0.5) {
-                stems.push(
-                    `M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY - r} Q ${box.cx} ${busY} ${box.cx + r} ${busY}`,
-                )
-            } else if (maxX - minX > 1 && Math.abs(box.cx - maxX) < 0.5) {
-                stems.push(
-                    `M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY - r} Q ${box.cx} ${busY} ${box.cx - r} ${busY}`,
-                )
-            } else {
-                stems.push(`M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY}`)
-            }
+            if (activeStems.has(`top:${box.cx}`)) continue
+            stems.push(`M ${box.cx} ${layout.row1Bottom} L ${box.cx} ${busY}`)
         }
         for (const box of layout.botBoxes) {
-            if (maxX - minX > 1 && Math.abs(box.cx - minX) < 0.5) {
-                stems.push(
-                    `M ${box.cx + r} ${busY} Q ${box.cx} ${busY} ${box.cx} ${busY + r} L ${box.cx} ${layout.row2Top}`,
-                )
-            } else if (maxX - minX > 1 && Math.abs(box.cx - maxX) < 0.5) {
-                stems.push(
-                    `M ${box.cx - r} ${busY} Q ${box.cx} ${busY} ${box.cx} ${busY + r} L ${box.cx} ${layout.row2Top}`,
-                )
-            } else {
-                stems.push(`M ${box.cx} ${busY} L ${box.cx} ${layout.row2Top}`)
-            }
+            if (activeStems.has(`bot:${box.cx}`)) continue
+            stems.push(`M ${box.cx} ${busY} L ${box.cx} ${layout.row2Top}`)
         }
 
-        const horizStart = maxX - minX > 1 ? minX + r : minX
-        const horizEnd = maxX - minX > 1 ? maxX - r : maxX
+        const horizStart = minX + (cornerXs.has(minX) ? chamfer : 0)
+        const horizEnd = maxX - (cornerXs.has(maxX) ? chamfer : 0)
         const busLine = horizEnd > horizStart ? `M ${horizStart} ${busY} L ${horizEnd} ${busY}` : ''
 
         return { busLine, stems }
-    }, [allBoxes, layout])
+    }, [allBoxes, layout, conduitGraph])
 
     const ambientStyle: CSSProperties | undefined = conduitGraph.dominantSourceId
         ? {
@@ -758,7 +847,35 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
                 />
             )}
 
-            <div ref={containerRef} className="relative z-10 w-full min-w-0" style={{ height: `${layout.height}px` }}>
+            <div
+                ref={containerRef}
+                data-pf-stage=""
+                {...stageDataset}
+                className="relative z-10 w-full min-w-0"
+                style={{ height: `${layout.height}px` }}
+            >
+                {/* Faint halos behind active modules (dark mode only) */}
+                {allBoxes.map((box) => {
+                    const id = box.id as ModuleId
+                    if (!displayById[id]?.isActive) return null
+                    return (
+                        <div
+                            key={`node-glow-${id}`}
+                            aria-hidden="true"
+                            data-testid={`pf-node-glow-${id}`}
+                            className="pf-node-glow pointer-events-none absolute"
+                            style={{
+                                left: box.x - NODE_GLOW.spread,
+                                top: box.y - NODE_GLOW.spread,
+                                width: box.width + 2 * NODE_GLOW.spread,
+                                height: box.height + 2 * NODE_GLOW.spread,
+                                opacity: NODE_GLOW.opacity,
+                                backgroundImage: nodeGlowGradient(MODULE_PALETTE[id].core),
+                            }}
+                        />
+                    )
+                })}
+
                 {/* 1:1 Pixel Schematic Conduits & Animated Flow Dots */}
                 <svg
                     width={layout.width}
@@ -771,18 +888,22 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
                         <filter
                             id={glowFilterId}
                             filterUnits="userSpaceOnUse"
-                            x={-30}
-                            y={-30}
-                            width={layout.width + 60}
-                            height={layout.height + 60}
+                            x={-CONDUIT_FILTER_PAD}
+                            y={-CONDUIT_FILTER_PAD}
+                            width={layout.width + 2 * CONDUIT_FILTER_PAD}
+                            height={layout.height + 2 * CONDUIT_FILTER_PAD}
                         >
-                            <feGaussianBlur stdDeviation="2.6" result="blur1" />
-                            <feGaussianBlur stdDeviation="6.0" result="blur2" />
-                            <feMerge>
-                                <feMergeNode in="blur2" />
-                                <feMergeNode in="blur1" />
-                                <feMergeNode in="SourceGraphic" />
-                            </feMerge>
+                            <feGaussianBlur stdDeviation={CONDUIT_GLOW.blur} />
+                        </filter>
+                        <filter
+                            id={haloFilterId}
+                            filterUnits="userSpaceOnUse"
+                            x={-CONDUIT_HALO_PAD}
+                            y={-CONDUIT_HALO_PAD}
+                            width={layout.width + 2 * CONDUIT_HALO_PAD}
+                            height={layout.height + 2 * CONDUIT_HALO_PAD}
+                        >
+                            <feGaussianBlur stdDeviation={CONDUIT_HALO.blur} />
                         </filter>
                         <filter
                             id={dotGlowFilterId}
@@ -798,7 +919,12 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
 
                     {/* 1. Inactive base bus & curved stems */}
                     {baseBusGeometry && (
-                        <g fill="none" stroke="rgb(var(--color-pf-bus))" strokeWidth={1.5} strokeLinecap="round">
+                        <g
+                            fill="none"
+                            stroke="rgb(var(--color-pf-bus))"
+                            strokeWidth={IDLE_LINE_WIDTH}
+                            strokeLinecap="round"
+                        >
                             {baseBusGeometry.busLine && <path d={baseBusGeometry.busLine} />}
                             {baseBusGeometry.stems.map((d, i) => (
                                 <path key={`stem-${i}`} d={d} />
@@ -813,25 +939,25 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
                         const toneColors = TONE_CONDUIT_COLORS[tone]
                         return (
                             <g key={`conduit-${tone}`} className="pf-conduit-pulse">
-                                <g opacity={0.24}>
-                                    <path
-                                        d={d}
-                                        fill="none"
-                                        stroke={toneColors.glow}
-                                        strokeWidth={5.5}
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        filter={`url(#${glowFilterId})`}
-                                        className="pf-glow"
-                                    />
-                                </g>
                                 <path
                                     d={d}
                                     fill="none"
-                                    stroke={toneColors.core}
-                                    strokeWidth={2.5}
+                                    stroke={toneColors.glow}
+                                    strokeWidth={CONDUIT_HALO.width}
                                     strokeLinecap="round"
                                     strokeLinejoin="round"
+                                    opacity={CONDUIT_HALO.opacity}
+                                    filter={`url(#${haloFilterId})`}
+                                    className="pf-glow"
+                                />
+                                <path
+                                    d={d}
+                                    fill="none"
+                                    stroke={toneColors.glow}
+                                    strokeWidth={CONDUIT_GLOW.width}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    opacity={CONDUIT_GLOW.opacity}
                                     filter={`url(#${glowFilterId})`}
                                     className="pf-glow"
                                 />
@@ -839,7 +965,7 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
                                     d={d}
                                     fill="none"
                                     stroke={toneColors.core}
-                                    strokeWidth={2.25}
+                                    strokeWidth={CONDUIT_CORE.width}
                                     strokeLinecap="round"
                                     strokeLinejoin="round"
                                 />

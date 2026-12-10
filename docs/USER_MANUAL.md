@@ -161,7 +161,8 @@ A protection point is a place where phase current is measured against a rating, 
 ### Dashboard Indicators
 *   **Gold Bars**: EV charging power is shown on the Dashboard and Horizon chart.
 *   **EV SoC**: Your car's current charge level is displayed in the Charging Status card. An active manual charge shows as "Manual charge → 80% · Stop".
-*   **Power-flow EV node** (one charger): a violet ⚡ + `49% → 80%` while charging (target = manual charge target, else your goal), a green 🔌 + `49%` when plugged in but idle (the same green the EV popup uses for a connected car), and a greyed unplug icon with "away" when no car is connected. The node stays at full brightness whenever a car is connected, even at 0 kW, so "connected but waiting for cheap power" is easy to tell apart from "away"; only with no car connected is it dimmed like other idle nodes. With several chargers it shows the icon for the "busiest" state and "N connected". Tap it for per-car SoC and target.
+*   **Power-flow EV node** (one charger): a violet ⚡ + `49% → 80%` while charging (target = manual charge target, else your goal), a green 🔌 + `49%` when plugged in but idle (the same green the EV popup uses for a connected car), and a greyed unplug icon with "away" when no car is connected. The SoC stays in full colour whenever a car is connected, even at 0 kW, so "connected but waiting for cheap power" is easy to tell apart from "away"; only with no car connected is it dimmed like other idle nodes. With several chargers it shows the icon for the "busiest" state and "N connected". Tap it for per-car SoC and target.
+*   **Power-flow battery node**: the SoC stays in full colour when the battery is idle.
 
 ---
 

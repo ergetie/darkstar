@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
+import FuseStatusChip from './FuseStatusChip'
 import LoadBalancerCompactView from './LoadBalancerCompactView'
 import type { LoadBalancerPointStatus, LoadBalancerStatusResponse } from '../lib/api'
 
@@ -55,36 +56,40 @@ describe('LoadBalancerCompactView per point', () => {
     const view = (s: LoadBalancerStatusResponse) =>
         render(
             <MemoryRouter>
+                <FuseStatusChip status={s} />
                 <LoadBalancerCompactView status={s} />
             </MemoryRouter>,
         )
 
-    it('shows one radar per point with its name, rating and worst-phase callout', () => {
+    it('shows one telemetry section per point with its name, rating and worst-phase heat', () => {
         view(status([grid, house], { state: 'throttling' }))
-        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(2)
-        expect(screen.getByTestId('lb-compact-point-grid')).toHaveTextContent('Grid · 25 A')
-        expect(screen.getByTestId('lb-compact-point-house')).toHaveTextContent('House · 16 A')
-        expect(
-            within(screen.getByTestId('lb-compact-point-house')).getByTestId('fuse-radar-callout'),
-        ).toHaveTextContent('L1 · HEAT 70%')
+        expect(screen.getAllByTestId('lb-compact-point-grid')).toHaveLength(1)
+        expect(screen.getByTestId('lb-compact-point-grid')).toHaveTextContent('Grid • 25 A')
+        expect(screen.getByTestId('lb-compact-point-house')).toHaveTextContent('House • 16 A')
+        expect(within(screen.getByTestId('lb-compact-point-house')).getByTestId('fuse-phase-1')).toHaveTextContent(
+            'heat 70%',
+        )
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('RELIEVING')
     })
 
     it('shows stale on the stale point only', () => {
         view(status([grid, { ...house, stale: true }]))
-        const callouts = screen.getAllByTestId('fuse-radar-callout')
-        expect(callouts[0]).not.toHaveTextContent('STALE')
-        expect(callouts[1]).toHaveTextContent('STALE')
+        expect(within(screen.getByTestId('lb-compact-point-grid')).getByTestId('fuse-point-badge')).toHaveTextContent(
+            'OK',
+        )
+        expect(within(screen.getByTestId('lb-compact-point-house')).getByTestId('fuse-point-badge')).toHaveTextContent(
+            'STALE',
+        )
     })
 
     it('lays four points out in a two-column grid', () => {
         const { container } = view(status([grid, house, { ...grid, id: 'a' }, { ...house, id: 'b' }]))
-        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(4)
-        expect(container.querySelector('.grid-cols-2.grid-rows-2')).not.toBeNull()
+        expect(screen.getAllByTestId(/^lb-compact-point-/)).toHaveLength(4)
+        expect(container.querySelector('.grid-cols-2')).not.toBeNull()
     })
 
-    it('keeps a single point as one radar', () => {
+    it('keeps a single point as one section', () => {
         view(status([grid]))
-        expect(screen.getAllByTestId('fuse-radar')).toHaveLength(1)
+        expect(screen.getAllByTestId(/^lb-compact-point-/)).toHaveLength(1)
     })
 })

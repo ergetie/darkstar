@@ -60,6 +60,7 @@ export type StatusResponse = {
     ev_kw?: number
     ev_plugged_in?: boolean
     ev_chargers?: LiveEvCharger[]
+    water_kw?: number
     status?: string
     mode?: string
     rev?: string
@@ -594,6 +595,8 @@ export type LoadBalancerStatusResponse = {
     target_margin_percent?: number
     /** Executor tick interval (s) — the balancer reacts and reports once per tick. */
     tick_interval_s?: number
+    /** Backend clock when this status was sent; ages are measured against it, never the browser clock. */
+    server_now?: string
     /** excess-pv-priority-dispatch 4.1: whole-house measured surplus (export - import), kW */
     measured_surplus_kw?: number | null
     ev: LoadBalancerEvStatus[]

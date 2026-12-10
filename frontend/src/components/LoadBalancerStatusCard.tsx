@@ -7,7 +7,10 @@ import {
     type LoadBalancerStatusResponse,
     type ProtectionHistoryResponse,
 } from '../lib/api'
+import { useLiveFusePhases } from '../lib/fuseLivePhases'
 import { useSocket } from '../lib/hooks'
+import { markReceived, staleAfterSeconds, statusAgeSeconds } from '../lib/statusAge'
+import { useStaleSelfHeal } from '../lib/useStaleSelfHeal'
 import { displayTimeZone } from '../lib/timezone'
 import { DEFAULT_PANEL_HOURS } from '../lib/loadBalancerPanel'
 
@@ -86,13 +89,19 @@ const HISTORY_REFRESH_MS = 60_000
 export default function LoadBalancerStatusCard() {
     const [status, setStatus] = useState<LoadBalancerStatusResponse | null>(null)
     // Timestamp (ms epoch) of the latest received payload, for "updated Xs ago"
-    const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
     const [nowMs, setNowMs] = useState<number>(() => Date.now())
     const [giveWayOrder, setGiveWayOrder] = useState<GiveWayOrderEntry[] | null>(null)
     const [timeZone, setTimeZone] = useState(displayTimeZone())
     const [hours, setHours] = useState(DEFAULT_PANEL_HOURS)
     const [history, setHistory] = useState<ProtectionHistoryResponse | null>(null)
     const [historyAt, setHistoryAt] = useState(() => Date.now())
+    const liveStatus = useLiveFusePhases(status)
+    const healedStale = useStaleSelfHeal(status, () => {
+        Api.executor
+            .loadBalancerStatus()
+            .then((s) => setStatus(markReceived(s)))
+            .catch((err) => console.error('Failed to refresh load balancer status', err))
+    })
     const enabled = status?.enabled === true
 
     useEffect(() => {
@@ -108,20 +117,13 @@ export default function LoadBalancerStatusCard() {
             .catch(() => undefined)
         Api.executor
             .loadBalancerStatus()
-            .then((s) => {
-                setStatus(s)
-                setLastUpdatedAt(Date.now())
-            })
+            .then((s) => setStatus(markReceived(s)))
             .catch((err) => console.error('Failed to load load-balancer status', err))
     }, [])
 
     useSocket('live_metrics', (data: unknown) => {
-        const payload = data as { load_balancing?: LoadBalancerStatusResponse; timestamp?: string }
-        if (payload.load_balancing) {
-            setStatus(payload.load_balancing)
-            const ts = payload.timestamp ? Date.parse(payload.timestamp) : NaN
-            setLastUpdatedAt(Number.isNaN(ts) ? Date.now() : ts)
-        }
+        const payload = data as { load_balancing?: LoadBalancerStatusResponse }
+        if (payload.load_balancing) setStatus(markReceived(payload.load_balancing))
     })
 
     // History: refetched on range change and every minute while balancing is on.
@@ -159,13 +161,13 @@ export default function LoadBalancerStatusCard() {
         )
     }
 
-    const tickIntervalS = status.tick_interval_s ?? 300
-    const ageSeconds = lastUpdatedAt !== null ? (nowMs - lastUpdatedAt) / 1000 : null
-    const feedStale = ageSeconds !== null && ageSeconds > Math.max(3 * tickIntervalS, 15)
+    // Age on the backend's clock (sample time vs the send time), plus local time since arrival.
+    const ageSeconds = statusAgeSeconds(status, nowMs)
+    const feedStale = healedStale || ageSeconds > staleAfterSeconds(status.tick_interval_s)
 
     return (
         <LoadBalancerPanel
-            status={status}
+            status={liveStatus ?? status}
             history={history}
             hours={hours}
             onHoursChange={setHours}

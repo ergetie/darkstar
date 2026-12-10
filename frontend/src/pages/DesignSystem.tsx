@@ -15,6 +15,7 @@ import Switch from '../components/ui/Switch'
 import SocStepper from '../components/ui/SocStepper'
 import QuickAction, { QuickActionChips, QuickActionSection } from '../components/ui/QuickAction'
 import CostSeriesChart from '../components/CostSeriesChart'
+import FuseStatusChip from '../components/FuseStatusChip'
 import LoadBalancerCompactView from '../components/LoadBalancerCompactView'
 import LoadBalancerPanel from '../components/LoadBalancerPanel'
 import PowerFlowCard from '../components/PowerFlowCard'
@@ -26,8 +27,8 @@ import type { CostSeriesResponse, GridOnlyComparison } from '../lib/api'
 import { BatteryCharging, Flame } from 'lucide-react'
 import { useToast } from '../lib/useToast'
 
-/** Static balancer statuses for the fuse radar showcase. */
-function radarPoint(
+/** Static balancer statuses for the fuse telemetry showcase. */
+function telemetryPoint(
     id: string,
     name: string,
     rating: number,
@@ -49,7 +50,7 @@ function radarPoint(
     }
 }
 
-function radarStatus(
+function telemetryStatus(
     state: string,
     points: LoadBalancerPointStatus[],
     tesla: { setpoint_a: number; planned_target_a: number },
@@ -87,36 +88,44 @@ function radarStatus(
     }
 }
 
-const RADAR_STATES: { title: string; status: LoadBalancerStatusResponse }[] = [
+const TELEMETRY_STATES: { title: string; status: LoadBalancerStatusResponse }[] = [
     {
         title: 'Nominal',
-        status: radarStatus(
+        status: telemetryStatus(
             'idle',
             [
-                radarPoint('grid', 'Grid', 16, [4.6, 5.1, 4.3], [5, 6, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
-                radarPoint('house', 'House', 20, [8.2, 7.8, 8.5], [9, 8, 10], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+                telemetryPoint('grid', 'Grid', 16, [4.6, 5.1, 4.3], [5, 6, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+                telemetryPoint('house', 'House', 20, [8.2, 7.8, 8.5], [9, 8, 10], { 1: 'cold', 2: 'cold', 3: 'cold' }),
             ],
             { setpoint_a: 10, planned_target_a: 10 },
         ),
     },
     {
         title: 'Overload + heat 50%',
-        status: radarStatus(
+        status: telemetryStatus(
             'idle',
             [
-                radarPoint('grid', 'Grid', 16, [4.2, 17.5, 2.1], [4, 50, 2], { 1: 'cold', 2: 'heating', 3: 'cold' }),
-                radarPoint('house', 'House', 20, [14.8, 7.2, 3.5], [18, 6, 3], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+                telemetryPoint('grid', 'Grid', 16, [4.2, 17.5, 2.1], [4, 50, 2], {
+                    1: 'cold',
+                    2: 'heating',
+                    3: 'cold',
+                }),
+                telemetryPoint('house', 'House', 20, [14.8, 7.2, 3.5], [18, 6, 3], { 1: 'cold', 2: 'cold', 3: 'cold' }),
             ],
             { setpoint_a: 10, planned_target_a: 10 },
         ),
     },
     {
         title: 'Relieving, heat 82%',
-        status: radarStatus(
+        status: telemetryStatus(
             'throttling',
             [
-                radarPoint('grid', 'Grid', 16, [5.0, 17.8, 3.4], [8, 82, 5], { 1: 'cold', 2: 'holding', 3: 'cold' }),
-                radarPoint('house', 'House', 20, [15.4, 7.6, 4.2], [26, 7, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
+                telemetryPoint('grid', 'Grid', 16, [5.0, 17.8, 3.4], [8, 82, 5], {
+                    1: 'cold',
+                    2: 'holding',
+                    3: 'cold',
+                }),
+                telemetryPoint('house', 'House', 20, [15.4, 7.6, 4.2], [26, 7, 4], { 1: 'cold', 2: 'cold', 3: 'cold' }),
             ],
             { setpoint_a: 10, planned_target_a: 16 },
         ),
@@ -871,21 +880,28 @@ export default function DesignSystem() {
                 </div>
             </section>
 
-            {/* Fuse radar */}
+            {/* Fuse telemetry */}
             <section>
-                <h2 className="text-2xl font-semibold text-text mb-4">Fuse Radar</h2>
+                <h2 className="text-2xl font-semibold text-text mb-4">Fuse Telemetry</h2>
                 <p className="text-muted text-sm mb-4">
-                    Tri-phase radar per protection point: the triangle is the current of L1, L2 and L3 against the fuse
-                    rating (solid ring); the dashed ring is the ramp-up target. The arc around each spoke is the
-                    estimated fuse heat. Mint is comfortable, gold is watching, coral is over the rating or at the
-                    intervention heat. Glow only in dark mode.
+                    Industrial LED telemetry per protection point: one 20-cell bar per phase. Cells 0 to 13 cover the
+                    fuse rating (lime), the outlined cell is the threshold, the five cells after it are the overload
+                    zone (coral when lit); the small tick is the ramp-up target. The track under each bar is the
+                    estimated fuse heat and turns amber with a hazard hatch from the point's heat action level. The
+                    header shows OK, STALE or a hazard badge for heat and overload. Chips list the controlled devices:
+                    amber when throttled or cut, a green dot when running. Glow only in dark mode.
                 </p>
                 <div className="flex flex-wrap gap-ds-6">
-                    {RADAR_STATES.map(({ title, status }) => (
-                        <div key={title} data-testid={`radar-showcase-${title}`}>
+                    {TELEMETRY_STATES.map(({ title, status }) => (
+                        <div key={title} data-testid={`telemetry-showcase-${title}`}>
                             <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">{title}</div>
-                            <div className="h-[300px] w-[400px] overflow-hidden rounded-ds-lg bg-surface shadow-float">
-                                <LoadBalancerCompactView status={status} />
+                            <div className="h-[340px] w-[400px] overflow-hidden rounded-ds-lg bg-surface shadow-float">
+                                <div className="flex h-10 items-center px-2">
+                                    <FuseStatusChip status={status} />
+                                </div>
+                                <div className="h-[calc(100%-2.5rem)]">
+                                    <LoadBalancerCompactView status={status} />
+                                </div>
                             </div>
                         </div>
                     ))}
@@ -896,9 +912,9 @@ export default function DesignSystem() {
             <section data-testid="showcase-executor">
                 <h2 className="text-2xl font-semibold text-text mb-4">Executor Load Balancer Panel</h2>
                 <p className="text-muted text-sm mb-4">
-                    One panel per balancer: state badge and freshness, a plain-language reason, a radar and history
-                    chart per protection point (phase identity colours L1 cyan, L2 violet, L3 pink; status shown by
-                    zones: coral above the rating, a faint gold band between the ramp-up target and the rating; heat
+                    One panel per balancer: state badge and freshness, a plain-language reason, LED telemetry and
+                    history chart per protection point (phase identity colours L1 cyan, L2 violet, L3 pink; status shown
+                    by zones: coral above the rating, a faint gold band between the ramp-up target and the rating; heat
                     strip coral from the point's action level), the device actions lanes and the give-way chips with
                     their reasons. Hover or touch a chart for the crosshair; hover, focus or tap a chip for its reason.
                 </p>

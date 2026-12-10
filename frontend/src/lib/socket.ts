@@ -1,4 +1,5 @@
 import { Manager, Socket } from 'socket.io-client'
+import { socketPathFor } from './socketPath'
 
 // Singleton socket instance
 let socket: Socket | null = null
@@ -32,6 +33,34 @@ export const subscribeConnection = (listener: (v: ConnectionState) => void) => {
     return () => connectionListeners.delete(listener)
 }
 
+// Events the server can replay from its cache (backend/events.py SNAPSHOT_EVENTS).
+const SNAPSHOT_EVENTS = new Set(['live_metrics', 'executor_status'])
+// Listeners mounting in the same commit share one request.
+const SNAPSHOT_COALESCE_MS = 50
+
+const pendingSnapshotEvents = new Set<string>()
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Ask the server for the current state of `event`. The server pushes changes
+ * only, so a listener that starts after the connect snapshot (route change,
+ * remount, hot reload) would otherwise see nothing until a value next changes.
+ * Calls within SNAPSHOT_COALESCE_MS are merged into one request. When the
+ * socket is not connected yet, the server's connect snapshot covers it.
+ */
+export const requestSnapshot = (event: string) => {
+    if (!SNAPSHOT_EVENTS.has(event)) return
+    pendingSnapshotEvents.add(event)
+    if (snapshotTimer !== null) return
+    snapshotTimer = setTimeout(() => {
+        snapshotTimer = null
+        const events = [...pendingSnapshotEvents]
+        pendingSnapshotEvents.clear()
+        const current = getSocket()
+        if (current.connected) current.emit('request_snapshot', { events })
+    }, SNAPSHOT_COALESCE_MS)
+}
+
 export const getSocket = () => {
     if (!socket) {
         // REV F11: Fix Socket.IO connection for HA Ingress
@@ -40,11 +69,8 @@ export const getSocket = () => {
         const baseUrl = new URL(document.baseURI)
         const isIngressPath = baseUrl.pathname.includes('hassio_ingress')
 
-        // Ensure pathname ends with / before adding socket.io
-        const basePath = baseUrl.pathname.endsWith('/') ? baseUrl.pathname : baseUrl.pathname + '/'
-
-        // For Ingress: try full path first, HA may or may not strip it
-        const socketPath = basePath + 'socket.io/'
+        // Base path: the injected <base href> (ingress prefix or "/"), see socketPath.ts
+        const socketPath = socketPathFor(document.baseURI, document.querySelector('base[href]') !== null) + '/'
 
         const params = new URLSearchParams(window.location.search)
         const isDebug = params.get('debug') === 'true'

@@ -1105,6 +1105,18 @@ def battery_give_way_available(data: dict[str, Any]) -> bool:
     return "charge" in profile.modes
 
 
+def parse_load_balancing(data: dict[str, Any]) -> LoadBalancingConfig:
+    """The load_balancing config of an already-loaded config.yaml dict.
+
+    Same parse as `load_executor_config`, for callers that hold the raw dict
+    (the websocket phase push) and need the protection points and voltage.
+    """
+    system = data.get("system", {})
+    return _parse_load_balancing_config(
+        data, cast("dict[str, Any]", system) if isinstance(system, dict) else {}
+    )
+
+
 def effective_load_balancing_selection(data: dict[str, Any]) -> dict[str, Any]:
     """Materialize legacy automatic participation without mutating input or disk."""
     raw = data.get("load_balancing", {})

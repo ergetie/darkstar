@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import threading
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,8 @@ from backend.core.power_sensors import (
 )
 from backend.core.secrets import load_home_assistant_config, load_yaml
 from backend.core.water_heating import active_water_heaters
+from executor.config import ProtectionPointConfig, parse_load_balancing
+from executor.phase_readings import parse_point_reading
 
 logger = logging.getLogger("darkstar.ha_socket")
 
@@ -61,7 +64,44 @@ _RETRY_CAP_AUTH_SECONDS = 300
 _STOP_POLL_SECONDS = 5
 
 
+# Monitored-entity keys of the protection-point phase/voltage sensors. They
+# only feed the fuse phase push (see ``_handle_fuse_state``), not live_metrics keys.
+_FUSE_PHASE_KEY = "fuse_phase"
+_FUSE_VOLTAGE_KEY = "fuse_voltage"
+_UNUSABLE_STATES = ("unknown", "unavailable")
+
+
+def _fuse_safe_float(_entity: str | None, raw: Any) -> float | None:
+    """Parse a sensor state as float; None when missing or unusable."""
+    if raw is None or raw == "" or raw in _UNUSABLE_STATES:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class _FuseConfig:
+    """Protection points to push live phase currents for (replaced atomically on reload)."""
+
+    points: tuple[ProtectionPointConfig, ...] = ()
+    voltage_entities: dict[int, str] = field(default_factory=lambda: {})
+    nominal_voltage_v: float = 230.0
+
+    @property
+    def phase_entities(self) -> frozenset[str]:
+        return frozenset(e for p in self.points for e in p.phase_sensors if e)
+
+    @property
+    def entities(self) -> frozenset[str]:
+        return self.phase_entities | frozenset(self.voltage_entities.values())
+
+
 class HAWebSocketClient:
+    # Class default so a client built without __init__ (tests) tracks no fuse sensors.
+    _fuse_cfg: _FuseConfig = _FuseConfig()
+
     @staticmethod
     def _power_to_kw(
         value: float, new_state: dict[str, Any], entity_id: str, path_key: str
@@ -84,6 +124,10 @@ class HAWebSocketClient:
         self.latest_values: dict[
             str, Any
         ] = {}  # Must init before _get_monitored_entities (F64 writes ev_chargers here)
+        # Protection-point phase push: config, last state of its sensors, last amps.
+        self._fuse_cfg = _FuseConfig()
+        self._fuse_states: dict[str, dict[str, Any]] = {}
+        self._fuse_amps: dict[str, dict[str, float]] = {}
         self.monitored_entities = self._get_monitored_entities()
         self.running = False
         self.connected = False
@@ -272,6 +316,8 @@ class HAWebSocketClient:
             else:
                 self.ev_charger_configs = []
                 self.latest_values.pop("ev_chargers", None)
+
+            self._configure_fuse_phases(cfg, mapping)
 
             # Store inversion flags for efficient lookup in _handle_state_change
             self.inversion_flags = {
@@ -605,6 +651,12 @@ class HAWebSocketClient:
         if not new_state:
             return
         key = self.monitored_entities[entity_id]
+
+        # Protection-point phase/voltage sensors (may also be mapped to another key).
+        if entity_id in self._fuse_cfg.entities:
+            self._handle_fuse_state(entity_id, new_state)
+        if key in (_FUSE_PHASE_KEY, _FUSE_VOLTAGE_KEY):
+            return
 
         # Handle vacation_mode (binary sensor/input_boolean)
         if key == "vacation_mode":
@@ -1143,6 +1195,78 @@ class HAWebSocketClient:
         self._thread = threading.Thread(target=_run_ws, daemon=True, name="HA-WebSocket")
         self._thread.start()
 
+    def _configure_fuse_phases(self, cfg: dict[str, Any], mapping: dict[str, str]) -> None:
+        """Monitor every enabled protection point's phase sensors (and the grid
+        voltage sensors their W to A conversion needs); entities already mapped
+        to a live_metrics key keep it and are additionally tracked for phases."""
+        try:
+            lb = parse_load_balancing(cfg)
+        except Exception as e:
+            logger.warning("Protection-point phase push disabled: %s", e)
+            lb = None
+        points = tuple(p for p in lb.protection_points if any(p.phase_sensors)) if lb else ()
+        if lb is None or not lb.enabled or not points:
+            self._fuse_cfg = _FuseConfig()
+        else:
+            sensors: dict[str, Any] = cfg.get("input_sensors", {})
+            voltage_entities = {
+                phase: str(sensors[key])
+                for phase, key in (
+                    (1, "grid_voltage_l1"),
+                    (2, "grid_voltage_l2"),
+                    (3, "grid_voltage_l3"),
+                )
+                if sensors.get(key)
+            }
+            self._fuse_cfg = _FuseConfig(points, voltage_entities, lb.nominal_voltage_v)
+            for entity in self._fuse_cfg.phase_entities:
+                mapping.setdefault(entity, _FUSE_PHASE_KEY)
+            for entity in voltage_entities.values():
+                mapping.setdefault(entity, _FUSE_VOLTAGE_KEY)
+        tracked = self._fuse_cfg.entities
+        self._fuse_states = {e: s for e, s in self._fuse_states.items() if e in tracked}
+        live_ids = {p.id for p in self._fuse_cfg.points}
+        self._fuse_amps = {pid: a for pid, a in self._fuse_amps.items() if pid in live_ids}
+
+    def _handle_fuse_state(self, entity_id: str, new_state: dict[str, Any]) -> None:
+        """Convert a changed phase/voltage sensor to amps for every point using it
+        and push all points' live phase currents (same conversion as the balancer)."""
+        try:
+            self._fuse_states[entity_id] = new_state
+            cfg = self._fuse_cfg
+            voltage_changed = entity_id in cfg.voltage_entities.values()
+            results = self._fuse_results()
+            for point in cfg.points:
+                if not voltage_changed and entity_id not in point.phase_sensors:
+                    continue
+                reading, _ = parse_point_reading(
+                    point,
+                    results,
+                    cfg.voltage_entities,
+                    cfg.nominal_voltage_v,
+                    _fuse_safe_float,
+                    warn_unrecognized=False,
+                )
+                self._fuse_amps[point.id] = self._amps_payload(reading.current_a)
+            self._emit_fuse_phases()
+        except Exception as e:
+            logger.error(f"Failed to handle protection point phase change: {e}")
+
+    def _emit_fuse_phases(self) -> None:
+        """Push every point's live phase currents (the whole map: live_metrics
+        merges shallowly, so a partial map would drop the other points)."""
+        from backend.events import emit_live_metrics
+
+        now = datetime.now(UTC).isoformat()
+        emit_live_metrics(
+            {
+                "fuse_phases": {
+                    "points": {pid: dict(amps) for pid, amps in self._fuse_amps.items()},
+                    "sampled_at": now,
+                }
+            }
+        )
+
     def reload_monitored_entities(self) -> set[str]:
         """Reload the monitored entities mapping from config.yaml and HA params from secrets.yaml.
 
@@ -1155,12 +1279,53 @@ class HAWebSocketClient:
         logger.info("Reloading HA configuration...")
         previous = set(self.monitored_entities)
         self._load_config()
+        had_points = bool(self._fuse_cfg.points)
         self.monitored_entities = self._get_monitored_entities()
+        self._refresh_fuse_phases(had_points)
         self.ensure_running()
         added = set(self.monitored_entities) - previous
         if added:
             logger.info("Now monitoring %d newly configured HA entities", len(added))
         return added
+
+    def _refresh_fuse_phases(self, had_points: bool) -> None:
+        """After a config reload, re-push the points from cached sensor states
+        (a new point sharing an already-seen entity gets no change event)."""
+        cfg = self._fuse_cfg
+        if not cfg.points:
+            if had_points:
+                from backend.events import emit_live_metrics
+
+                emit_live_metrics({"fuse_phases": None})
+            return
+        results = self._fuse_results()
+        for point in cfg.points:
+            reading, _ = parse_point_reading(
+                point,
+                results,
+                cfg.voltage_entities,
+                cfg.nominal_voltage_v,
+                _fuse_safe_float,
+                warn_unrecognized=False,
+            )
+            if reading.current_a:
+                self._fuse_amps[point.id] = self._amps_payload(reading.current_a)
+        if self._fuse_amps:
+            self._emit_fuse_phases()
+
+    def _fuse_results(self) -> dict[str, Any]:
+        """Cached sensor states keyed as the shared phase parser expects."""
+        cfg = self._fuse_cfg
+        results: dict[str, Any] = {
+            f"phase_entity:{e}": self._fuse_states.get(e) for e in cfg.phase_entities
+        }
+        for phase, entity in cfg.voltage_entities.items():
+            results[f"grid_voltage_l{phase}"] = self._fuse_states.get(entity)
+        return results
+
+    @staticmethod
+    def _amps_payload(current_a: dict[int, float]) -> dict[str, float]:
+        return {str(phase): round(amps, 3) for phase, amps in current_a.items()}
 
     async def reload_and_seed_entities(self) -> set[str]:
         """Reload monitored entities and seed the current state of the new ones.

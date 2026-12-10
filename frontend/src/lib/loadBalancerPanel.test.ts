@@ -10,7 +10,6 @@ import {
     nearestIndex,
     noDataSpans,
     oneToneSpans,
-    pointBadges,
     pointSamples,
     reasonLine,
     reliefPeriods,
@@ -66,21 +65,6 @@ describe('shortAge', () => {
     })
 })
 
-describe('pointBadges', () => {
-    const opts = { stale: false, multiple: true, nowMs: NOW }
-    it('shows relief amps and WORST', () => {
-        const labels = pointBadges(point({ relief_active: true, relief_a: 6, worst: true }), opts).map((b) => b.label)
-        expect(labels).toEqual(['RELIEVING −6 A', 'WORST'])
-    })
-    it('shows the silent phase and the age when stale', () => {
-        const p = point({ stale: true, stale_phases: [2], heat_sampled_at: new Date(NOW - 90_000).toISOString() })
-        expect(pointBadges(p, { ...opts, stale: true }).map((b) => b.label)).toEqual(['STALE · L2 NO UPDATE 90 S'])
-    })
-    it('is OK when there is nothing to report and hides WORST for a single point', () => {
-        expect(pointBadges(point({ worst: true }), { ...opts, multiple: false }).map((b) => b.label)).toEqual(['OK'])
-    })
-})
-
 describe('reasonLine', () => {
     const text = (segs: { text: string }[]) => segs.map((s) => s.text).join('')
     it('summarises a relief with the cut device, heat, trend and action level', () => {
@@ -103,9 +87,38 @@ describe('reasonLine', () => {
         expect(out).toContain('Within limits')
         expect(out).toContain('Grid L2 has 10.4 A free')
     })
+    it('reads a negative headroom as over the rating, not as negative free amps', () => {
+        const out = text(
+            reasonLine(
+                status(),
+                [point({ phase_current_a: { 1: 4, 2: 16.9, 3: 4 }, phase_heat_percent: { 1: 0, 2: 0, 3: 0 } })],
+                {},
+                NOW,
+            ),
+        )
+        expect(out).toBe('Grid L2 0.9 A over rating — no heat building yet.')
+        expect(out).not.toMatch(/free|Within limits/)
+    })
+    it('shows the heat of a point over its rating when heat is building', () => {
+        const out = text(
+            reasonLine(
+                status(),
+                [point({ phase_current_a: { 1: 4, 2: 16.9, 3: 4 }, phase_heat_percent: { 1: 0, 2: 30, 3: 0 } })],
+                {},
+                NOW,
+            ),
+        )
+        expect(out).toContain('Grid L2 0.9 A over rating')
+        expect(out).toContain('Heat 30%')
+    })
     it('reports a stale point and the chargers at fail-safe, nothing invented', () => {
         const stale = point({ stale: true, stale_phases: [2], heat_sampled_at: new Date(NOW - 90_000).toISOString() })
-        const s = status({ state: 'stale_fallback', ev: [tesla({ state: 'stale_fallback', setpoint_a: 6 })] })
+        // Ages are server-side (server_now - heat_sampled_at), whatever the browser clock says.
+        const s = status({
+            state: 'stale_fallback',
+            ev: [tesla({ state: 'stale_fallback', setpoint_a: 6 })],
+            server_now: new Date(NOW).toISOString(),
+        })
         const out = text(reasonLine(s, [stale], { grid: true }, NOW))
         expect(out).toBe(
             'Grid readings stale — L2 sensor no update for 90 s. Devices it carries (Tesla) held at fail-safe 6 A.',
