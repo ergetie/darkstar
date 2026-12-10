@@ -158,9 +158,49 @@ Gold (`bg-accent`) fills need dark text in both themes. Use `text-on-accent`, ne
 <button className="bg-accent text-on-accent">Configure Goal</button>
 ```
 
+Accent-coloured text on a surface (chips, links such as DETAILS) uses `text-accent-ink`: a dark amber in light mode, the plain gold in dark mode. The plain gold is unreadable on the light canvas.
+
+### LED Grid Standard
+
+All LED elements share one grid: square cells of 12 px, a 3 px gap, a 15 px pitch (`--led-cell`, `--led-gap`, `--led-pitch` in `index.css`, mirrored in `lib/ledGrid.ts`; `ledGrid.test.ts` fails when they differ). Never size LEDs with other numbers.
+
+- `CornerFrame` (hairline border and corner brackets) has **no blueprint grid by default**. Only frames that hold an LED row turn it on (`grid`): the EV target bar, each Load Balancer point and the 7-day price outlook. Text and chart frames stay plain.
+- The grid is aligned to the LEDs with `useLedAlignedGrid`: it measures the row marked `data-led-grid` (first two cells) and the frame, so the grid lines run through the middle of the gaps and every LED sits centred in its square, at any width and zoom. Put `data-led-grid` on the LED row and pass the hook's ref and style to the frame.
+- Pitch and offsets are whole pixels (fractions drift against the grid). A row too narrow for its cells at the standard pitch shrinks to the largest whole-pixel pitch (`useLedFit`, `fitLedPitch`, `ledPitchVars`).
+- Bars grow in whole LEDs with the available width, never below 20 (`ledTotalForWidth`; an unmeasured width gives 20). Meaning stays proportional: the Load Balancer keeps about 70 % of the cells for the rated zone (any overload lights at least one overload cell), the EV goal keeps its 5 % steps (only the display gets finer), the price outlook widens its bars by whole cells.
+- Rows inside an LED frame are multiples of the pitch (a Load Balancer phase row is two pitches), so grid squares and text rows line up.
+
+### Dashboard Layout
+
+`components/DashboardBento.tsx` places the cards in three equally tall columns (0.85 : 1.3 : 0.85) from `lg`:
+
+| Column | Cards |
+|--------|-------|
+| Left | Grid & Financial |
+| Middle | Power Flow, then Load Balancer (when the balancer is available) |
+| Right | Battery & Strategy, then EV (when an EV charger and the balancer exist) |
+
+- Cards exist only when their device does. Without a load balancer the EV card moves under Power Flow; without EV the Battery card fills the right column. There is no Resources (energy today) card: solar and house totals are on the Power Flow modules (LIVE | VS FCST toggle), EV has its own card.
+- Cards that can absorb space grow (Grid & Financial, Load Balancer, Battery & Strategy, EV under Power Flow); Power Flow keeps the height its width gives it. Pin footers with `mt-auto`.
+- Below `lg` the columns dissolve into one list: Power Flow, Grid & Financial, Battery & Strategy, Load Balancer, EV.
+- Every card header is the same: icon tile (`h-5 w-5 rounded-md`), tracked uppercase title (`text-[10px] font-bold uppercase tracking-[0.14em]`), outlined chips or controls on the right, `min-h-6`. Groups inside a card are `CornerFrame`s; slide-up drawers (`.gf-drawer`: Grid & Financial audit, Load Balancer details) clip to the card and make the content behind them `inert`.
+- Grid & Financial reads top to bottom: KPI strip (net, DS vs grid, import/export balance), cost chart, always-visible ledger with row lines, footer pills (SPOT, ALL-IN, EV) and DETAILS. Brackets, boxes and row lines only, no blueprint grid.
+
+### Wide-Screen Zoom
+
+From a 1824 px viewport the page area next to the sidebar is CSS-zoomed 1.2× (`.app-zoom`, `--ui-zoom`; the sidebar is outside it). 1.2 makes the 15 px pitch exactly 18 device pixels, so grid lines stay in the LED gaps; do not change it to another factor. The dashboard's maximum width is `--page-max` (1400 px, 1700 px when zoomed). `UI_ZOOM` and `UI_ZOOM_MIN_VIEWPORT` in `lib/uiZoom.ts` mirror the CSS.
+
+Rules for code inside the zoomed area:
+
+- Measured rectangles and pointer positions are in screen pixels, CSS lengths, `offsetWidth` and ResizeObserver sizes in layout pixels. When mixing them, divide the rectangle by `uiZoomOf(el)`, or use `layoutSize(el)` / `useElementWidth` / `useElementSize`. Rect-against-rect and pointer-against-rect fractions need nothing.
+- Chart.js pointer events are normalised by `lib/chartUiZoom.ts` (loaded in `chart-setup.ts`); do not add your own correction on top.
+- Divide viewport-height lengths by the zoom: `h-[calc(100vh/var(--ui-zoom))]`, `max-h-[calc(70vh/var(--ui-zoom))]`.
+- `position: fixed` tooltips inside the area use layout coordinates (rect ÷ zoom, as in `BatteryStrategyCard`).
+- Portals rendered into `<body>` are outside the zoom and measure at 1 (`uiZoomOf` handles this).
+
 ### Battery Stack
 
-Horizontal capacity bar split into layers (`.battery-stack*`, used by the Battery & Strategy card). Each zone sets `--zone-color` to a colour variable; the zone is tinted, `.battery-stack-fill` is the solid part below the current SoC. Markers sit outside the track.
+Horizontal capacity bar split into layers (`.battery-stack*`, used by the Battery & Strategy card, 20 px high). The legend below is compact label · value pairs (the kWh unit only on Tradable), muted for empty zones; the price reserve notice is a line of the SoC frame's status row, not a box. Each zone sets `--zone-color` to a colour variable; the zone is tinted, `.battery-stack-fill` is the solid part below the current SoC. Markers sit outside the track.
 
 ```tsx
 <div className="battery-stack">
@@ -176,7 +216,13 @@ Horizontal capacity bar split into layers (`.battery-stack*`, used by the Batter
 
 ### Price Bars
 
-7-day price outlook (`.price-sparkline`, `-plot`, `-bars`, `-col`, `-bar`, `-ref`, `-labels`). Bars are coloured by price level (`bg-good` cheap, `bg-warn` normal, `bg-bad` expensive, `bg-muted` unknown); `-ref` is the dashed average line. Add `.price-sparkline-fill` to let it grow into the remaining height of a flex column.
+The 7-day price outlook is a dot-matrix chart on the LED grid (`components/PriceOutlookLeds.tsx`, maths in `lib/priceOutlookLeds.ts`), in a `CornerFrame` with an aligned grid:
+
+- 8 rows of cells, lit from the bottom, **scaled from 0** (rows = price ÷ dearest price × 8), so small differences stay small. A partial top cell is half bright from a fraction of 0.25; any positive price lights at least one cell; zero or negative lights none (the label stays); equal prices fill the chart.
+- Cells are coloured by price level (`good` cheap, `warn` normal, `bad` expensive, `muted` unknown). Today's top lit cell is outlined in the text colour (an outline in the bar's colour vanishes on a lit cell).
+- The dashed reference line is the 14-day trailing average, snapped to a grid line and spanning the bars.
+- Bars are 2 cells wide on 20 columns and widen by whole cells with the frame (largest w ≥ 2 with gap max(1, ⌊w/2⌋) such that 7 bars fit), centred with whole empty columns. The skeleton uses the same grid.
+- The `/design-system` page demos it with sample data and its loading skeleton.
 
 ### Cost Chart
 
@@ -207,20 +253,21 @@ The Executor Load Balancer panel draws per-point history with hand-written SVG, 
 `components/PowerFlowCard.tsx` (geometry in `lib/powerFlowGeometry.ts`, type sizes in `lib/powerFlowType.ts`, backdrop in `PowerFlowGrid.tsx`, showcase in `/design-system`):
 
 - Two rows of nodes in C-shaped brackets around one central bus. Layout positions are whole pixels, so the grid, the "+" marks and the idle lines coincide at every width.
-- One backdrop grid (Flow tab only), all lines equally faint, "+" marks on the bus at each column centre and midway. Idle lines must stay clearly stronger than the grid.
+- One backdrop grid behind the schematic (`PowerFlowPanel`; its own grid, anchored to the bus and node columns, not the LED pitch), all lines equally faint, "+" marks on the bus at each column centre and midway. Idle lines must stay clearly stronger than the grid.
 - Single corners are 45° chamfers, a line reached from both sides is a plain T. Chevrons show the flow direction. A node above 0.05 kW is active and always has a drawn line.
 - Glow is ambient and dark mode only: a crisp core, a tight blurred glow, a very faint wide wash, and a faint halo behind active nodes. The values are named constants (`CONDUIT_GLOW`, `CONDUIT_HALO`, `NODE_GLOW`).
 - The right value (SoC, kWh) has the kW value's size and shrinks only when both do not fit. The status line has the title's size.
 - Idle nodes are grey, but the SoC of the battery and of a connected EV stays in full colour. Unlit LED cells stay visible.
+- Header (`PowerFlowPanel`): icon tile, "Power Flow" and a LIVE | VS FCST toggle (kept in `localStorage`). VS FCST turns the solar and house modules into today's total against the PV forecast / daily average ("12.0 of 20.0 kWh fcst · 60%", the LED bar shows the share; missing values are "—", never 0). Tapping either module toggles it.
 
 ### Fuse LED Telemetry
 
-One section per protection point (`components/FuseTelemetry.tsx`, helpers in `lib/fuseTelemetry.ts`), shared by the Dashboard tab and the Executor panel:
+One section per protection point (`components/FuseTelemetry.tsx`, helpers in `lib/fuseTelemetry.ts`), shared by the Dashboard Load Balancer card and the Executor panel:
 
 - Header: name, rating and a badge: STALE, `HEAT N%` (hazard stripes, only from the point's `fuse_safety_percent`), OVER RATING (amber, above the rating with a cooler fuse) or OK. Being over the rating for a short time is information, not an alarm.
-- A row per phase: a 20-cell bar, amps and heat. Cells 1–14 are 0–100 % of the rating, cell 15 marks the rating, the rest is the overload zone to about 142 %. A small tick marks the ramp-up target. The thin track under the bar is heat.
+- A row per phase: an LED bar of at least 20 cells, amps and heat. On 20 cells, cells 1–14 are 0–100 % of the rating, cell 15 marks the rating, the rest is the overload zone to about 142 %; longer bars keep the same shares (about 70 % rated) and any overload lights at least one overload cell. A small tick marks the ramp-up target. The thin track under the bar is heat.
 - Stale readings: unlit cells and muted amps. LED glow only in dark mode (`.pf-led-lit`).
-- Dashboard (`LoadBalancerCompactView`): the state chip (`FuseStatusChip`: NOMINAL, WATCHING HEAT, RELIEVING, STALE, OFF) sits in the tab row, then the points (2×2 for three or four), device chips (amber when cut, a green dot when running) and a Details link. No title and no headline number. Both tabs keep the same height.
+- Dashboard (`LoadBalancerCard` → `LoadBalancerCompactView`): its own card with the state chip (`FuseStatusChip`: NOMINAL, WATCHING HEAT, RELIEVING, STALE, OFF) in the header. The points are stacked, each in its own `CornerFrame` with an aligned grid; a phase is one line (label | LED bar over the heat track | amps over heat, two pitches high) and the bar grows in whole LEDs. Narrower than 387 px the phase falls back to two lines (text, bar, track). The footer holds the device chips (amber when cut, a green dot when running) and a DETAILS button; the drawer shows the last hour per point (fetched only while open) and a link to the Executor page. No headline number.
 
 ### Executor Load Balancer Panel
 

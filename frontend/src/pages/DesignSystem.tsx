@@ -15,8 +15,10 @@ import Switch from '../components/ui/Switch'
 import SocStepper from '../components/ui/SocStepper'
 import QuickAction, { QuickActionChips, QuickActionSection } from '../components/ui/QuickAction'
 import CostSeriesChart from '../components/CostSeriesChart'
-import FuseStatusChip from '../components/FuseStatusChip'
-import LoadBalancerCompactView from '../components/LoadBalancerCompactView'
+import CornerFrame from '../components/gridFinancial/CornerFrame'
+import GridFinancialView from '../components/gridFinancial/GridFinancialView'
+import type { RangeData } from '../lib/gridFinancial'
+import LoadBalancerCard from '../components/LoadBalancerCard'
 import LoadBalancerPanel from '../components/LoadBalancerPanel'
 import PowerFlowCard from '../components/PowerFlowCard'
 import type { PowerFlowData } from '../components/PowerFlowRegistry'
@@ -26,6 +28,32 @@ import { displayTimeZone } from '../lib/timezone'
 import type { CostSeriesResponse, GridOnlyComparison } from '../lib/api'
 import { BatteryCharging, Flame } from 'lucide-react'
 import { useToast } from '../lib/useToast'
+import PriceOutlookLeds from '../components/PriceOutlookLeds'
+import type { PriceOutlookDay } from '../lib/api'
+
+/** Sample week for the price outlook showcase (prices in the configured unit). */
+const DEMO_OUTLOOK_DAYS: PriceOutlookDay[] = (
+    [
+        [0.32, 'cheap'],
+        [0.55, 'normal'],
+        [0.88, 'expensive'],
+        [1.2, 'expensive'],
+        [0.74, 'normal'],
+        [0.41, 'cheap'],
+        [0.97, 'normal'],
+    ] as const
+).map(([p, level], i) => ({
+    date: `2026-01-0${i + 5}`,
+    day_label: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][i],
+    days_ahead: i,
+    avg_spot_p50: p,
+    avg_spot_p10: p * 0.8,
+    avg_spot_p90: p * 1.3,
+    min_hour_p50: p * 0.5,
+    max_hour_p50: p * 1.6,
+    level,
+    confidence: 'high',
+}))
 
 /** Static balancer statuses for the fuse telemetry showcase. */
 function telemetryPoint(
@@ -425,6 +453,83 @@ export default function DesignSystem() {
         { label: 'Fall-back · repeated 02:00 offsets', comparison: fallBackComparison },
     ]
 
+    const costSeriesFixture = (comparison: GridOnlyComparison): CostSeriesResponse => ({
+        period: 'today',
+        start_date: '2026-10-05',
+        end_date: '2026-10-05',
+        bucket: 'hour',
+        points: costPoints,
+        grid_only_comparison: comparison,
+    })
+    const rangeFixture: RangeData = {
+        import_cost_sek: 148.9,
+        avg_import_spot_sek_kwh: 1.86,
+        avg_import_price_sek_kwh: 3.08,
+        export_revenue_sek: 0.2,
+        grid_charge_cost_sek: 83.5,
+        fixed_fees_sek: 23.9,
+        net_cost_sek: 172.6,
+        battery_wear_cost_sek: 3,
+        net_cost_incl_wear_sek: 175.6,
+        grid_import_kwh: 48.4,
+        grid_export_kwh: 0.1,
+        battery_charge_kwh: 22.5,
+        battery_discharge_kwh: 8,
+        ev_charging_kwh: 12,
+        ev_cost_sek: 18.4,
+        ev_solar_share: 0.4,
+        ev_unmeasured_slots: 0,
+    }
+    const noopSelect = () => undefined
+    const cardView = (props: Partial<React.ComponentProps<typeof GridFinancialView>>) => (
+        <GridFinancialView
+            period="today"
+            startDate=""
+            endDate=""
+            basePeriod="today"
+            loading={false}
+            fetchError={null}
+            rangeData={rangeFixture}
+            costSeries={costSeriesFixture(completeComparison(8, 10))}
+            costSeriesError={false}
+            benchmark={null}
+            netCost={null}
+            importKwh={null}
+            exportKwh={null}
+            hasEvCharger
+            config={null}
+            onSelectPreset={noopSelect}
+            onApplyCustom={noopSelect}
+            {...props}
+        />
+    )
+    const gridFinancialFixtures: { label: string; view: React.ReactNode }[] = [
+        { label: 'Paying · saving against grid-only', view: cardView({}) },
+        {
+            label: 'Earning · partial coverage',
+            view: cardView({
+                rangeData: {
+                    ...rangeFixture,
+                    net_cost_sek: -12.4,
+                    net_cost_incl_wear_sek: -9.4,
+                    ev_charging_kwh: 0,
+                    ev_cost_sek: 0,
+                    ev_unmeasured_slots: 6,
+                },
+                costSeries: costSeriesFixture(gapComparison),
+            }),
+        },
+        {
+            label: 'No comparison · no EV · loading',
+            view: cardView({
+                hasEvCharger: false,
+                loading: true,
+                rangeData: { ...rangeFixture, ev_charging_kwh: 0, ev_cost_sek: 0 },
+                costSeries: costSeriesFixture(unavailableComparison),
+            }),
+        },
+    ]
+
     return (
         <main className="mx-auto max-w-6xl px-6 py-10 space-y-12">
             {/* Header */}
@@ -717,85 +822,32 @@ export default function DesignSystem() {
                 </div>
             </section>
 
-            {/* Price Sparkline Showcase */}
+            {/* Price Outlook Showcase */}
             <section>
-                <h2 className="text-2xl font-semibold text-text mb-4">Price Bars (Price Outlook)</h2>
+                <h2 className="text-2xl font-semibold text-text mb-4">Price Bars (7-Day Price Outlook)</h2>
                 <div className="grid md:grid-cols-2 gap-6">
-                    <div className="bg-surface p-4 rounded-ds-lg flex flex-col gap-4">
-                        <div className="text-sm text-muted">Varied Week (with reference line)</div>
-                        <div className="price-sparkline">
-                            <div className="price-sparkline-plot">
-                                <div className="price-sparkline-ref" style={{ bottom: '55%' }} />
-                                <div className="price-sparkline-bars">
-                                    <div key="0" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-bad" style={{ height: '100%' }} />
-                                    </div>
-                                    <div key="1" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-bad" style={{ height: '80%' }} />
-                                    </div>
-                                    <div key="2" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-warn" style={{ height: '55%' }} />
-                                    </div>
-                                    <div key="3" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '14%' }} />
-                                    </div>
-                                    <div key="4" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '30%' }} />
-                                    </div>
-                                    <div key="5" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-warn" style={{ height: '60%' }} />
-                                    </div>
-                                    <div key="6" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-bad" style={{ height: '85%' }} />
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div className="price-sparkline-labels text-[9px] text-muted uppercase tracking-tighter">
-                            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => (
-                                <span key={d} className="text-center">
-                                    {d}
-                                </span>
-                            ))}
-                        </div>
+                    <div className="bg-surface p-4 rounded-ds-lg flex flex-col gap-3">
+                        <div className="text-sm text-muted">Varied week (reference line, half cells, today marked)</div>
+                        <PriceOutlookLeds
+                            days={DEMO_OUTLOOK_DAYS}
+                            referenceAvg={0.7}
+                            caption="7-day price outlook"
+                            unit="/kWh"
+                            tooltipFor={(d) => `${d.day_label}: ${d.avg_spot_p50.toFixed(2)}`}
+                            onShowTooltip={() => {}}
+                            onHideTooltip={() => {}}
+                        />
                     </div>
-
-                    <div className="bg-surface p-4 rounded-ds-lg flex flex-col gap-4">
-                        <div className="text-sm text-muted">Cheap Week (No reference line)</div>
-                        <div className="price-sparkline">
-                            <div className="price-sparkline-plot">
-                                <div className="price-sparkline-bars">
-                                    <div key="0" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '30%' }} />
-                                    </div>
-                                    <div key="1" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '25%' }} />
-                                    </div>
-                                    <div key="2" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '14%' }} />
-                                    </div>
-                                    <div key="3" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '40%' }} />
-                                    </div>
-                                    <div key="4" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '60%' }} />
-                                    </div>
-                                    <div key="5" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '35%' }} />
-                                    </div>
-                                    <div key="6" className="price-sparkline-col">
-                                        <div className="price-sparkline-bar bg-good" style={{ height: '20%' }} />
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div className="price-sparkline-labels text-[9px] text-muted uppercase tracking-tighter">
-                            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => (
-                                <span key={d} className="text-center">
-                                    {d}
-                                </span>
-                            ))}
-                        </div>
+                    <div className="bg-surface p-4 rounded-ds-lg flex flex-col gap-3">
+                        <div className="text-sm text-muted">Loading skeleton</div>
+                        <PriceOutlookLeds
+                            days={null}
+                            caption="7-day price outlook"
+                            unit="/kWh"
+                            tooltipFor={() => ''}
+                            onShowTooltip={() => {}}
+                            onHideTooltip={() => {}}
+                        />
                     </div>
                 </div>
             </section>
@@ -858,23 +910,39 @@ export default function DesignSystem() {
             {/* Cost Chart Showcase */}
             <section>
                 <h2 className="text-2xl font-semibold text-text mb-4">Cost Chart</h2>
+                <p className="text-muted text-sm mb-4">
+                    The body of the Grid &amp; Financial card: a corner-ticked frame holding a header line (title and
+                    legend, replaced by the readout while scrubbing), the inset plot with the solid DS line, the dashed
+                    grid-only line, the gradient between them in the DS line's tone and faint import bars at the bottom.
+                    Hover, touch-drag or focus a bucket to scrub.
+                </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {costChartFixtures.map(({ label, comparison }) => (
-                        <div key={label} className="bg-surface p-4 rounded-ds-lg flex flex-col h-56">
+                        <div key={label} className="bg-surface p-4 rounded-ds-lg flex flex-col h-64">
                             <div className="text-xs text-muted mb-2">{label}</div>
-                            <CostSeriesChart
-                                loading={false}
-                                series={
-                                    {
-                                        period: 'today',
-                                        start_date: '2026-10-05',
-                                        end_date: '2026-10-05',
-                                        bucket: 'hour',
-                                        points: costPoints,
-                                        grid_only_comparison: comparison,
-                                    } as CostSeriesResponse
-                                }
-                            />
+                            <CornerFrame className="flex min-h-0 flex-1 flex-col p-2.5">
+                                <CostSeriesChart loading={false} series={costSeriesFixture(comparison)} />
+                            </CornerFrame>
+                        </div>
+                    ))}
+                </div>
+            </section>
+
+            {/* Grid & Financial Card Showcase */}
+            <section>
+                <h2 className="text-2xl font-semibold text-text mb-4">Grid &amp; Financial Card</h2>
+                <p className="text-muted text-sm mb-4">
+                    Header with the timeframe dropdown and the Chart / Ledger toggle, a KPI strip (net cost, DS versus
+                    grid-only with a savings chip, import / export with a 12-cell LED bar), the chart or ledger body,
+                    footer pills (SPOT and ALL-IN are averages of imported energy, EV opens the drawer) and DETAILS,
+                    which slides the audit drawer up inside the card. The timeframe menu is not clipped by the card.
+                    Static fixtures; the buttons work, the data does not change.
+                </p>
+                <div className="flex flex-wrap gap-ds-6">
+                    {gridFinancialFixtures.map(({ label, view }) => (
+                        <div key={label} className="w-full max-w-[360px]">
+                            <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">{label}</div>
+                            <div className="h-[560px]">{view}</div>
                         </div>
                     ))}
                 </div>
@@ -895,13 +963,8 @@ export default function DesignSystem() {
                     {TELEMETRY_STATES.map(({ title, status }) => (
                         <div key={title} data-testid={`telemetry-showcase-${title}`}>
                             <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">{title}</div>
-                            <div className="h-[340px] w-[400px] overflow-hidden rounded-ds-lg bg-surface shadow-float">
-                                <div className="flex h-10 items-center px-2">
-                                    <FuseStatusChip status={status} />
-                                </div>
-                                <div className="h-[calc(100%-2.5rem)]">
-                                    <LoadBalancerCompactView status={status} />
-                                </div>
+                            <div className="w-[520px]">
+                                <LoadBalancerCard status={status} />
                             </div>
                         </div>
                     ))}

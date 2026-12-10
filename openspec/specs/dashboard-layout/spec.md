@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the layout structure of the main dashboard page, including the three-row layout, the bento grid configuration, the removal of the lab page, and the mobile behavior of the schedule chart.
+Defines the layout structure of the main dashboard page, including the three-row layout, the three-column bento and its shared card language, the removal of the lab page, and the mobile behavior of the schedule chart.
 
 ## Requirements
 
@@ -18,31 +18,6 @@ The dashboard at `/` SHALL consist of three vertical sections in order: (1) sche
 - **THEN** all sections stack vertically in a single column in the same top-to-bottom order
 
 ---
-
-### Requirement: Bento grid uses three columns with Battery & Strategy spanning two rows
-The bento grid SHALL use three columns on large screens, the two outer columns equally wide and the middle column wider (0.85 : 1.3 : 0.85). The cell layout SHALL be:
-- Column 1, Rows 1–2: `GridDomain` (from CommandDomains), spanning both rows (`lg:row-span-2`)
-- Column 2, Row 1: `PowerFlowCard`
-- Column 2, Row 2: `ResourcesDomain` (from CommandDomains)
-- Column 3, Rows 1–2: `BatteryStrategyCard` (`lg:row-span-2`)
-
-The dashboard SHALL NOT include a Smart Advisor card.
-
-#### Scenario: GridDomain and BatteryStrategyCard span two rows on large screens
-- **WHEN** a user views the dashboard on a large screen
-- **THEN** GridDomain occupies the full height of the bento grid in column 1 and BatteryStrategyCard the full height in column 3
-
-#### Scenario: Middle column is the widest
-- **WHEN** a user views the dashboard on a large screen
-- **THEN** the power-flow column is wider than the two outer columns, which are equally wide
-
-#### Scenario: Bento cells collapse to single column on mobile
-- **WHEN** a user views the dashboard on a small screen
-- **THEN** the four bento cards stack vertically: GridDomain, PowerFlowCard, BatteryStrategyCard, ResourcesDomain
-
-#### Scenario: No Smart Advisor on the dashboard
-- **WHEN** a user views the dashboard
-- **THEN** no Smart Advisor card is shown and no advice request is made by the page
 
 ### Requirement: DashboardLab page is removed
 The `/dashboard-lab` route, its sidebar navigation link, and its source file (`DashboardLab.tsx`) SHALL be removed from the application.
@@ -145,3 +120,46 @@ The `ChartCard` x axis SHALL show hour text labels only as often as they fit the
 - **GIVEN** any chart width and zoom level that leaves at least 16 px per twelve hours
 - **WHEN** the x axis is drawn
 - **THEN** adjacent hour labels are at least 16 px apart
+
+### Requirement: Dashboard bento has three equally tall columns placed by available devices
+On large screens the bento SHALL have three columns of equal height, the outer two equally wide and the middle one wider (0.85 : 1.3 : 0.85): Grid & Financial on the left; Power Flow, then Load Balancer when the load balancer is available (enabled and not `disabled`), in the middle; Battery & Strategy, then EV when an EV charger is configured and the load balancer is available, on the right. The bento SHALL NOT contain a Resources or a Smart Advisor card.
+
+#### Scenario: All devices present
+- **WHEN** the load balancer is available and an EV charger is configured
+- **THEN** the columns hold Grid & Financial; Power Flow over Load Balancer; Battery & Strategy over EV
+
+#### Scenario: No load balancer
+- **WHEN** the load balancer is disabled or unconfigured
+- **THEN** no Load Balancer card is shown and the EV card sits under Power Flow
+
+#### Scenario: No EV charger
+- **WHEN** no EV charger is configured
+- **THEN** no EV card is shown and the Battery & Strategy card fills the right column
+
+#### Scenario: Columns are equally tall
+- **WHEN** the three columns have different content heights
+- **THEN** all three are as tall as the tallest, and the growing cards absorb the difference
+
+#### Scenario: Cards collapse to one column on small screens
+- **WHEN** the viewport is below the lg breakpoint
+- **THEN** the cards stack in the order Power Flow, Grid & Financial, Battery & Strategy, Load Balancer, EV
+
+#### Scenario: No Resources or Smart Advisor card
+- **WHEN** a user views the dashboard
+- **THEN** no Resources card and no Smart Advisor card is shown and no advice request is made by the page
+
+#### Scenario: Growing cards
+- **WHEN** a column has spare height
+- **THEN** Grid & Financial, Load Balancer, Battery & Strategy and the EV card (when it sits under Power Flow) grow to fill it
+- **AND** Power Flow keeps the height its width gives it
+
+### Requirement: Dashboard cards share one card language
+Every dashboard card (Schedule chart, Grid & Financial, Power Flow, Load Balancer, Battery & Strategy, EV) SHALL use the same header: a small icon tile, a tracked uppercase title and state chips or controls on the right, at a common minimum height. Content groups SHALL be hairline frames with corner brackets (`CornerFrame`) and footers SHALL be pinned to the bottom of the card with a hairline top border.
+
+#### Scenario: Matching headers
+- **WHEN** two cards are side by side
+- **THEN** their headers have the same height, icon tile and title style
+
+#### Scenario: Accent text in light mode
+- **WHEN** accent-coloured text is shown on the light surface
+- **THEN** it uses the dark amber `accent-ink` and is readable

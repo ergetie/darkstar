@@ -5,6 +5,7 @@
 Defines the BatteryStrategyCard component, which shows battery state of charge and target, strategy metrics (S-Index, cycles, held-back safety floor with price reserve) and a 7-day price outlook.
 
 ## Requirements
+
 ### Requirement: BatteryStrategyCard displays current SoC and target with color coding
 The `BatteryStrategyCard` component (`frontend/src/components/BatteryStrategyCard.tsx`) SHALL display the current battery SoC (from `soc` prop) and the current slot target SoC (from `socTarget` prop) prominently, as large figures separated by an arrow. SoC SHALL be color-coded: green (`text-good`) when > 50%, amber (`text-warn`) when > 20%, red (`text-bad`) when ≤ 20%. Below the figures, the actual kWh SHALL be shown (e.g., "7.2 / 10.0 kWh"), with "—" for values that are unavailable.
 
@@ -26,11 +27,11 @@ The `BatteryStrategyCard` component (`frontend/src/components/BatteryStrategyCar
 
 ### Requirement: BatteryStrategyCard displays strategy metrics in a vertical stack
 
-The card SHALL display the battery cycles count in its header and, below the SoC section, a vertical stack of the battery stack with its "Held back" figure, the price reserve box, and the S-Index row, followed by the 7-day price outlook using the remaining card height. Unavailable values SHALL display "—".
+The card SHALL display the battery cycles count in its header and, below the SoC section, the SoC-to-target figures in a frame whose status line carries the price reserve notice, the battery stack with its "Held back" figure and legend, and the 7-day price outlook, with the S-Index row pinned to the bottom of the card. Unavailable values SHALL display "—".
 
 #### Scenario: All metrics show when data is available
 - **WHEN** plannerMeta and batteryCycles are populated
-- **THEN** cycles appear in the header, and the battery stack, price reserve box and S-Index row display values
+- **THEN** cycles appear in the header, and the battery stack, price reserve notice and S-Index row display values
 
 #### Scenario: Metrics show dash when data is unavailable
 - **WHEN** plannerMeta is null
@@ -47,41 +48,6 @@ The card SHALL display the battery cycles count in its header and, below the SoC
 #### Scenario: S-Index formatting
 - **WHEN** `plannerMeta.s_index.effective_load_margin` (preferred) or `plannerMeta.s_index.risk_factor` is available
 - **THEN** the S-Index is formatted as `×{value}` (e.g., "×1.42")
-
-### Requirement: BatteryStrategyCard displays price outlook as a pixel sparkline
-
-When `priceOutlook` is available, the card SHALL display up to 7 days of price outlook as one vertical bar per day below the metrics, filling the card height that remains after the other sections. When it is not yet available, the card SHALL show skeleton bars and label placeholders instead of text.
-
-#### Scenario: Bars render one per day
-- **WHEN** `priceOutlook.days` contains 7 entries
-- **THEN** 7 colored bars are rendered, each with a height reflecting its price relative to the 7-day range, with day label and price value below
-
-#### Scenario: Dearest and cheapest day heights
-- **WHEN** a day has the highest `avg_spot_p50` in the 7-day range
-- **THEN** its bar is the full plot height; the cheapest day has the shortest bar, which is still visible
-
-#### Scenario: Equal prices
-- **WHEN** all days have the same `avg_spot_p50`
-- **THEN** all bars are drawn at the same mid height
-
-#### Scenario: Skeleton while loading
-- **WHEN** `priceOutlook` is undefined or has zero days
-- **THEN** the card shows skeleton bars and no "loading" text, and marks the area as busy for assistive technology
-
-#### Scenario: Bar color indicates price level
-- **WHEN** bars are drawn
-- **THEN** the color is `bg-good` for cheap, `bg-warn` for normal, `bg-bad` for expensive, and `bg-muted` for unknown
-
-#### Scenario: Bar height scaling
-- **WHEN** bars are scaled
-- **THEN** height runs between a visible minimum (cheapest day) and the full plot height (dearest day), so the cheapest day is never invisible
-- **AND** when all prices are equal the bars are drawn at a mid height
-
-#### Scenario: Reference line, labels and hover
-- **WHEN** `reference_avg` is available
-- **THEN** a dashed reference line is shown on the same scale
-- **AND** day labels and `avg_spot_p50` values are displayed below the bars
-- **AND** hovering a bar shows that day's price and, when known, its low and high values
 
 ### Requirement: BatteryStrategyCard displays S-Index with inline decomposition
 The card SHALL display the S-Index value on a single row together with a compact decomposition when available. When `plannerMeta.s_index` contains `avg_deficit`, the row SHALL also show, right aligned: `base {base_factor} · deficit +{contribution} · cold +{contribution}`, using 1.00 and 0.00 for missing parts. When `avg_deficit` is unavailable, only the `×{effective_load_margin}` value SHALL be shown.
@@ -114,18 +80,6 @@ The card SHALL display a single-line context message below the SoC→Target disp
 - **THEN** no context line is displayed
 
 ---
-
-### Requirement: BatteryStrategyCard displays reference average in the sparkline
-When `priceOutlook.reference_avg` is present and non-null, the price bars SHALL display a dashed horizontal line at the vertical position corresponding to `reference_avg`, on the same height scale as the bars, spanning the full width of the plot. The `reference_avg` value SHALL NOT be shown as a text label.
-
-#### Scenario: Reference line shown when reference_avg is available
-- **WHEN** `priceOutlook.reference_avg` is present
-- **THEN** a dashed line is positioned within the plot at the height the bar scale gives that value
-- **AND** no text label for the reference value is displayed
-
-#### Scenario: No reference line when reference_avg is null
-- **WHEN** `priceOutlook.reference_avg` is null
-- **THEN** no reference line is displayed
 
 ### Requirement: BatteryStrategyCard shows all content without tab interaction
 The card SHALL display SoC, metrics, and price outlook all in a single scrollable view. There SHALL be no tab toggle, no hidden sections, and no click required to see any content.
@@ -178,7 +132,7 @@ When `plannerMeta.s_index.safety_floor` has `min_soc_kwh` and `calculated_floor_
 #### Scenario: Held back figure and legend
 - **WHEN** the bar is shown
 - **THEN** below it the card shows "Held back" with the final floor in kWh and as a percentage of capacity
-- **AND** a legend lists every zone with its kWh, with zones holding no energy shown muted
+- **AND** a compact legend lists every zone as a label and value pair (the kWh unit is shown on the Tradable entry only), with each pair's name and kWh as its tooltip and zones holding no energy shown muted
 
 #### Scenario: Loading placeholder
 - **WHEN** the data is unavailable
@@ -186,11 +140,11 @@ When `plannerMeta.s_index.safety_floor` has `min_soc_kwh` and `calculated_floor_
 
 ### Requirement: BatteryStrategyCard explains the price reserve in plain language
 
-When `plannerMeta.s_index.safety_floor.price_reserve_reason` is present, the card SHALL display a price reserve box with a one-sentence title and, where useful, a detail line, for every reason. When the reason is missing, no box SHALL be shown.
+When `plannerMeta.s_index.safety_floor.price_reserve_reason` is present, the card SHALL display a price reserve notice as a compact line of the SoC frame's status line (shield icon, a one-sentence title and, where useful, a detail after a separator; the full text is its tooltip), for every reason. When the reason is missing, no notice SHALL be shown.
 
 #### Scenario: Active reserve
 - **WHEN** the reason is `active`, 2.5 kWh is applied, the unseen day is a Thursday, charging now costs 0.42 SEK/kWh and Thursday 0.95
-- **THEN** the box reads "Holding 2.5 kWh extra for Thursday" with "Cheaper to store it: charging now ~42 öre vs ~95 öre on Thursday"
+- **THEN** the notice reads "Holding 2.5 kWh extra for Thursday" with "Cheaper to store it: charging now ~42 öre vs ~95 öre on Thursday"
 
 #### Scenario: Active but covered
 - **WHEN** the reason is `active` and `price_reserve_applied_kwh` is 0 with `price_reserve_kwh` 1.8
@@ -198,24 +152,24 @@ When `plannerMeta.s_index.safety_floor.price_reserve_reason` is present, the car
 
 #### Scenario: Capped reserve
 - **WHEN** the reason is `active` and `price_reserve_capped_by` is `known_window_charge`
-- **THEN** the detail line says the reserve is limited by charging time left
+- **THEN** the detail says the reserve is limited by charging time left
 
 #### Scenario: Not worth it
 - **WHEN** the reason is `own_day_cheaper`
-- **THEN** the box says no extra reserve is held because the day looks cheaper to charge
+- **THEN** the notice says no extra reserve is held because the day looks cheaper to charge
 
 #### Scenario: Unknown reason
 - **WHEN** the reason is a value not listed above
-- **THEN** the box says no extra reserve because the price forecast is unavailable
+- **THEN** the notice says no extra reserve because the price forecast is unavailable
 
 #### Scenario: No reason available
 - **WHEN** `price_reserve_reason` is absent
-- **THEN** no price reserve box is shown
+- **THEN** no price reserve notice is shown
 
 #### Scenario: Active reason text
 - **WHEN** the reason is `active`
 - **THEN** the title is "Holding {applied} kWh extra for {weekday}" when `price_reserve_applied_kwh` is above 0.05, otherwise "{sized} kWh wanted for {weekday}, already covered by the safety buffer"
-- **AND** the detail line compares costs ("charging now ~{x} öre vs ~{y} öre on {weekday}") when both are known
+- **AND** the detail compares costs ("charging now ~{x} öre vs ~{y} öre on {weekday}") when both are known
 - **AND** it adds "limited by battery size" when `price_reserve_capped_by` is `usable_capacity` or "limited by charging time left" when it is `known_window_charge`
 
 #### Scenario: Reasons with no extra reserve
@@ -237,4 +191,73 @@ When `plannerMeta.s_index.safety_floor.price_reserve_reason` is present, the car
 #### Scenario: Weekday and highlight
 - **WHEN** the weekday is rendered
 - **THEN** it comes from `unseen_window_start`, or reads "the next unknown day" when missing
-- **AND** the box is highlighted when the Price zone is above 0.01 kWh and muted otherwise
+- **AND** the notice is highlighted when the Price zone is above 0.01 kWh and muted otherwise
+
+### Requirement: BatteryStrategyCard displays the price outlook as a dot-matrix chart
+When `priceOutlook` is available, the card SHALL show up to 7 days as a dot-matrix chart on the standard LED grid, in a frame with an aligned blueprint grid: 8 rows of square cells, one bar per day lit from the bottom and scaled from 0, with the caption "7-day price outlook", the price unit, and each day's label and `avg_spot_p50` below its bar. The scenarios define the scale, colours, reference line and widening.
+
+#### Scenario: Bars scale from zero
+- **WHEN** the dearest day is 100 and another day is 50
+- **THEN** the dearest bar has 8 lit rows and the other has 4
+
+#### Scenario: Small difference stays small
+- **WHEN** two days cost 95 and 100
+- **THEN** their bars differ by less than one row
+
+#### Scenario: Partial top row
+- **WHEN** a day's price gives 3.3 rows
+- **THEN** 3 cells are lit in full and the 4th at half brightness
+- **WHEN** a day's price gives 3.2 rows
+- **THEN** only 3 cells are lit
+
+#### Scenario: Tiny and non-positive prices
+- **WHEN** a day's price is positive but below a quarter of a row
+- **THEN** one half-bright cell is lit
+- **WHEN** a day's price is zero or negative
+- **THEN** no cell is lit and its label is still shown
+
+#### Scenario: Equal prices
+- **WHEN** all days have the same positive `avg_spot_p50`
+- **THEN** all bars fill the chart
+
+#### Scenario: Bar colour indicates price level
+- **WHEN** bars are drawn
+- **THEN** lit cells use the good colour for cheap, warn for normal, bad for expensive and muted for unknown
+
+#### Scenario: Reference line
+- **WHEN** `reference_avg` is present
+- **THEN** a dashed line lies on a grid line at the height the scale gives that value and spans the bars
+- **WHEN** `reference_avg` is null
+- **THEN** no reference line is shown
+
+#### Scenario: Wider frame
+- **WHEN** the frame has room for more than 20 columns
+- **THEN** the bars become wider by whole cells and the group is centred with whole empty columns on both sides
+
+#### Scenario: Today is marked
+- **WHEN** a day has `days_ahead` 0
+- **THEN** the top lit cell of its bar (the bottom cell when nothing is lit) is outlined in the text colour
+
+#### Scenario: Hover details
+- **WHEN** the user hovers a bar
+- **THEN** a tooltip shows that day's price and, when known, its low and high values
+
+#### Scenario: Skeleton while loading
+- **WHEN** `priceOutlook` is undefined or has zero days
+- **THEN** skeleton bars and label placeholders are shown on the same grid and the area is marked busy
+
+#### Scenario: Labels
+- **WHEN** the bars are drawn
+- **THEN** each bar has its two-letter day label and its `avg_spot_p50` below it, with one decimal below 10 and none above
+
+#### Scenario: Reference line snapping
+- **WHEN** `reference_avg` (the 14-day trailing average spot price) scales to 3.4 rows
+- **THEN** the dashed line lies on the grid line of the third row, from the first bar's left edge to the last bar's right edge, with no text label
+- **WHEN** it scales outside the chart
+- **THEN** it is clamped to the first or the last row line
+
+#### Scenario: Bar width rule
+- **WHEN** the chart has 20 columns
+- **THEN** each bar is 2 cells wide with 1-cell gaps
+- **WHEN** it has more columns
+- **THEN** the bar is the largest width w of at least 2 with gaps of max(1, floor(w / 2)) cells such that 7 bars fit

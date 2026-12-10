@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
+import { layoutSize } from './uiZoom'
 
 /**
  * Width in pixels of the element the returned ref is attached to, kept current with a
@@ -11,7 +12,7 @@ export function useElementWidth<T extends HTMLElement>(): [(node: T | null) => v
         observer.current?.disconnect()
         observer.current = null
         if (!node) return
-        setWidth(node.getBoundingClientRect().width)
+        setWidth(layoutSize(node).width)
         if (typeof ResizeObserver === 'undefined') return
         observer.current = new ResizeObserver((entries) => {
             const entry = entries[entries.length - 1]
@@ -30,7 +31,7 @@ export function useElementHeight<T extends HTMLElement>(): [(node: T | null) => 
         observer.current?.disconnect()
         observer.current = null
         if (!node) return
-        setHeight(node.getBoundingClientRect().height)
+        setHeight(layoutSize(node).height)
         if (typeof ResizeObserver === 'undefined') return
         observer.current = new ResizeObserver((entries) => {
             const entry = entries[entries.length - 1]

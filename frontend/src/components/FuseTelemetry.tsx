@@ -24,8 +24,21 @@ import {
     type PointHeader,
 } from '../lib/fuseTelemetry'
 import type { RichChip } from '../lib/loadBalancerPanel'
+import { LED_GAP_PX, LED_PITCH_PX, ledPitchVars, ledRowWidth, ledTotalForWidth } from '../lib/ledGrid'
+import { useLedFit } from '../lib/useLedAlignedGrid'
 
 export type FuseDensity = 'normal' | 'compact'
+
+/** Space above a LED row inside its grid square: the grid line runs through the middle of the gap above the cells. */
+const LED_INSET_PX = Math.ceil(LED_GAP_PX / 2)
+/** One grid square of the compact point: the standard LED pitch (a point on a very narrow card overrides it). */
+const PITCH = 'var(--led-pitch)'
+/** Phase label column and amps/heat column of the one-line compact row, and the gap between its three columns. */
+const LABEL_COL_PX = 22
+const READOUT_COL_PX = 52
+const ROW_GAP_PX = 8
+/** Narrowest point (px) that fits the one-line row at the standard pitch; narrower ones put the text above the LEDs. */
+export const ONE_LINE_MIN_PX = LABEL_COL_PX + ROW_GAP_PX + ledRowWidth(LED_TOTAL) + ROW_GAP_PX + READOUT_COL_PX
 
 const HAZARD_STRIPES =
     'repeating-linear-gradient(-45deg, rgb(var(--color-lb-hazard)) 0 3px, rgb(var(--color-lb-hazard-ink) / 0.85) 3px 6px)'
@@ -60,7 +73,7 @@ function Corner({ pos }: { pos: 'tl' | 'tr' | 'bl' | 'br' }) {
     return <span aria-hidden className="pointer-events-none absolute" style={style} />
 }
 
-function HeaderBadge({ header }: { header: PointHeader }) {
+function HeaderBadge({ header, compact = false }: { header: PointHeader; compact?: boolean }) {
     if (header.kind === 'hazard') {
         return (
             <span
@@ -68,9 +81,13 @@ function HeaderBadge({ header }: { header: PointHeader }) {
                 data-kind="hazard"
                 className="inline-flex items-stretch overflow-hidden rounded-[2px] font-bold"
             >
-                <span aria-hidden className="w-1.5" style={{ background: HAZARD_STRIPES }} />
-                <span className="whitespace-nowrap bg-lb-hazard px-1.5 py-px text-lb-hazard-ink">{header.label}</span>
-                <span aria-hidden className="w-1.5" style={{ background: HAZARD_STRIPES }} />
+                <span aria-hidden className={compact ? 'w-1' : 'w-1.5'} style={{ background: HAZARD_STRIPES }} />
+                <span
+                    className={`whitespace-nowrap bg-lb-hazard py-px text-lb-hazard-ink ${compact ? 'px-1 tracking-tight' : 'px-1.5'}`}
+                >
+                    {header.label}
+                </span>
+                <span aria-hidden className={compact ? 'w-1' : 'w-1.5'} style={{ background: HAZARD_STRIPES }} />
             </span>
         )
     }
@@ -82,7 +99,7 @@ function HeaderBadge({ header }: { header: PointHeader }) {
             data-kind={header.kind}
             className="whitespace-nowrap font-bold text-lb-bracket"
         >
-            [ <span className={stale || over ? 'text-warn' : 'text-good'}>{header.label}</span> ]
+            [ <span className={stale || over ? 'text-accent-ink dark:text-warn' : 'text-good'}>{header.label}</span> ]
         </span>
     )
 }
@@ -92,18 +109,33 @@ function LedBar({
     dim,
     targetPercent,
     phase,
+    compact = false,
+    total = LED_TOTAL,
 }: {
+    total?: number
     lit: number
     dim: boolean
     targetPercent: number
     phase: number
+    /** Dashboard card: square cells on the standard LED grid, inset so the row sits in its grid square. */
+    compact?: boolean
 }) {
-    const states = ledCellStates(dim ? 0 : lit)
+    const states = ledCellStates(dim ? 0 : lit, total)
     return (
-        <div className="relative" data-testid={`fuse-led-${phase}`} data-lit={dim ? 0 : lit}>
+        <div
+            className={`relative ${compact ? 'w-fit' : ''}`}
+            style={compact ? { paddingTop: LED_INSET_PX } : undefined}
+            data-testid={`fuse-led-${phase}`}
+            data-lit={dim ? 0 : lit}
+        >
             <div
-                className="grid gap-[2px] sm:gap-[3px]"
-                style={{ gridTemplateColumns: `repeat(${LED_TOTAL}, minmax(0, 1fr))` }}
+                data-led-grid={compact ? '' : undefined}
+                className={compact ? 'grid w-fit' : 'grid gap-[2px] sm:gap-[3px]'}
+                style={
+                    compact
+                        ? { gridTemplateColumns: `repeat(${total}, var(--led-cell))`, gap: LED_GAP_PX }
+                        : { gridTemplateColumns: `repeat(${total}, minmax(0, 1fr))` }
+                }
             >
                 {states.map((state, i) => (
                     <span
@@ -118,20 +150,31 @@ function LedBar({
                 aria-hidden
                 data-testid={`fuse-target-${phase}`}
                 className="pointer-events-none absolute -bottom-[3px] h-[3px] w-px bg-lb-tick"
-                style={{ left: `${targetTickPercent(targetPercent)}%` }}
+                style={{ left: `${targetTickPercent(targetPercent, total)}%` }}
             />
         </div>
     )
 }
 
-function HeatTrackBar({ track, dim, phase }: { track: HeatTrack; dim: boolean; phase: number }) {
+function HeatTrackBar({
+    track,
+    dim,
+    phase,
+    inGrid = false,
+}: {
+    track: HeatTrack
+    dim: boolean
+    phase: number
+    /** Sits in its own grid square (compact density) instead of below the LED row. */
+    inGrid?: boolean
+}) {
     const hot = track.state === 'hot'
     return (
         <div
             data-testid={`fuse-heat-track-${phase}`}
             data-state={track.state}
             data-fill={track.fill}
-            className={`relative mt-[5px] h-[3px] w-full overflow-hidden rounded-full bg-lb-track ${dim ? 'opacity-60' : ''}`}
+            className={`relative ${inGrid ? '' : 'mt-[5px]'} h-[3px] w-full overflow-hidden rounded-full bg-lb-track ${dim ? 'opacity-60' : ''}`}
             style={hot ? { backgroundImage: HAZARD_HATCH } : undefined}
         >
             {track.state !== 'none' && (
@@ -150,6 +193,7 @@ export function FusePointTelemetry({
     targetPercent,
     enabled = true,
     density = 'normal',
+    bare = false,
     className = '',
     testId,
 }: {
@@ -157,7 +201,10 @@ export function FusePointTelemetry({
     stale: boolean
     targetPercent: number
     enabled?: boolean
+    /** `compact` is the Dashboard card variant: LEDs and rows on the standard LED grid. */
     density?: FuseDensity
+    /** Skip the corner marks: the caller wraps the point in its own corner frame. */
+    bare?: boolean
     className?: string
     testId?: string
 }) {
@@ -174,68 +221,168 @@ export function FusePointTelemetry({
         stale,
     )
     const name = point.name || point.id
-    const cols = compact
-        ? 'grid-cols-[22px_minmax(0,1fr)_56px]'
-        : 'grid-cols-[24px_minmax(0,1fr)_64px] sm:grid-cols-[44px_minmax(0,1fr)_92px]'
+    // Compact: standard pitch, or the largest whole-pixel one on a card too narrow for 20 LEDs.
+    const [rootRef, { pitch: fitted, width }] = useLedFit<HTMLDivElement>(LED_TOTAL)
+    // Unmeasured (width 0) counts as wide: the one-line row is the design, the two-line one the narrow fallback.
+    const oneLine = compact && (width === 0 || (fitted === LED_PITCH_PX && width >= ONE_LINE_MIN_PX))
+    // One-line rows grow in whole LEDs with the room left of the label and readout columns (never below 20).
+    const total = oneLine ? ledTotalForWidth(width - LABEL_COL_PX - READOUT_COL_PX - 2 * ROW_GAP_PX) : LED_TOTAL
+    const cols = 'grid-cols-[24px_minmax(0,1fr)_64px] sm:grid-cols-[44px_minmax(0,1fr)_92px]'
 
     return (
         <div
+            ref={compact ? rootRef : undefined}
             data-testid={testId}
             data-fuse-point={point.id}
+            style={compact ? ledPitchVars(fitted) : undefined}
             data-stale={stale ? 'true' : undefined}
-            className={`relative font-mono ${compact ? 'px-1.5 py-2 text-[9px]' : 'px-1.5 py-2.5 text-[11px]'} ${className}`}
+            className={`relative font-mono ${compact ? 'text-[9px]' : 'px-1.5 py-2.5 text-[11px]'} ${className}`}
         >
-            <Corner pos="tl" />
-            <Corner pos="tr" />
-            <Corner pos="bl" />
-            <Corner pos="br" />
-            <div className={`flex items-center justify-between gap-2 ${compact ? 'mb-1.5' : 'mb-2'}`}>
-                <div className="min-w-0 truncate font-bold uppercase tracking-[0.18em] text-text">
-                    {name}
-                    {rating > 0 && (
-                        <span className="text-muted">
-                            {'\u00a0\u00a0•\u00a0\u00a0'}
-                            {rating} A
-                        </span>
-                    )}
+            {!bare && (
+                <>
+                    <Corner pos="tl" />
+                    <Corner pos="tr" />
+                    <Corner pos="bl" />
+                    <Corner pos="br" />
+                </>
+            )}
+            <div>
+                <div
+                    className={`flex items-center justify-between gap-x-2 gap-y-1 ${compact ? 'flex-wrap' : 'mb-2'}`}
+                    style={compact ? { height: `calc(2 * ${PITCH})`, alignContent: 'center' } : undefined}
+                >
+                    <div
+                        className={`min-w-0 truncate font-bold uppercase text-text ${compact ? 'text-[10px] tracking-[0.06em]' : 'tracking-[0.18em]'}`}
+                    >
+                        {name}
+                        {rating > 0 && (
+                            <span className="text-muted">
+                                {compact ? '\u00a0·\u00a0' : '\u00a0\u00a0•\u00a0\u00a0'}
+                                {rating} A
+                            </span>
+                        )}
+                    </div>
+                    {/* ml-auto keeps the badge right-aligned when the compact header wraps */}
+                    <span className="ml-auto inline-flex shrink-0">
+                        <HeaderBadge header={header} compact={compact} />
+                    </span>
                 </div>
-                <HeaderBadge header={header} />
-            </div>
-            <div className={compact ? 'space-y-1' : 'space-y-1.5'}>
-                {phases.map((phase) => {
-                    const r = readings[phase - 1]
-                    const track = heatTrack(r.heat, action)
-                    const over = rating > 0 && r.amps > rating
-                    return (
-                        <div
-                            key={phase}
-                            data-testid={`fuse-phase-${phase}`}
-                            className={`grid items-center ${cols} ${compact ? 'gap-x-1.5' : 'gap-x-2'}`}
-                        >
-                            <span className="font-bold tracking-wider text-muted">L{phase}</span>
-                            <div className={`min-w-0 ${compact ? 'mx-auto w-full' : ''}`}>
-                                <LedBar
-                                    lit={litCells(r.amps, rating)}
-                                    dim={stale}
-                                    targetPercent={targetPercent}
-                                    phase={phase}
-                                />
-                                <HeatTrackBar track={track} dim={stale} phase={phase} />
-                            </div>
-                            <div className="text-right leading-tight tabular-nums">
+                <div className={compact ? '' : 'space-y-1.5'}>
+                    {phases.map((phase) => {
+                        const r = readings[phase - 1]
+                        const track = heatTrack(r.heat, action)
+                        const over = rating > 0 && r.amps > rating
+                        const ampsClass = `font-bold ${stale ? 'text-muted' : over ? 'text-bad' : 'text-text'}`
+                        const heatBar = <HeatTrackBar track={track} dim={stale} phase={phase} inGrid={compact} />
+                        const led = (
+                            <LedBar
+                                lit={litCells(r.amps, rating, total)}
+                                dim={stale}
+                                targetPercent={targetPercent}
+                                phase={phase}
+                                compact={compact}
+                                total={total}
+                            />
+                        )
+                        const amps = (
+                            <span data-testid={`fuse-amps-${phase}`} className={ampsClass}>
+                                {r.amps.toFixed(1)} <span className="font-medium text-muted">A</span>
+                            </span>
+                        )
+                        if (compact && oneLine) {
+                            // Two grid squares per phase: the LED row over the heat track, label and readout beside them.
+                            return (
                                 <div
-                                    data-testid={`fuse-amps-${phase}`}
-                                    className={`font-bold ${stale ? 'text-muted' : over ? 'text-bad' : 'text-text'}`}
+                                    key={phase}
+                                    data-testid={`fuse-phase-${phase}`}
+                                    data-layout="one-line"
+                                    className="grid tabular-nums"
+                                    style={{
+                                        height: `calc(2 * ${PITCH})`,
+                                        gridTemplateColumns: `${LABEL_COL_PX}px calc(${total} * ${PITCH} - var(--led-gap)) ${READOUT_COL_PX}px`,
+                                        columnGap: ROW_GAP_PX,
+                                        justifyContent: 'start',
+                                    }}
                                 >
-                                    {r.amps.toFixed(1)} <span className="font-medium text-muted">A</span>
+                                    <span
+                                        className="flex items-center font-bold tracking-wider text-muted"
+                                        style={{ height: PITCH }}
+                                    >
+                                        L{phase}
+                                    </span>
+                                    <div>
+                                        <div style={{ height: PITCH }}>{led}</div>
+                                        <div className="flex items-center" style={{ height: PITCH }}>
+                                            {heatBar}
+                                        </div>
+                                    </div>
+                                    <div className="whitespace-nowrap text-right">
+                                        <div className="flex items-center justify-end" style={{ height: PITCH }}>
+                                            {amps}
+                                        </div>
+                                        {r.heat != null && (
+                                            <div
+                                                className="flex items-center justify-end text-muted"
+                                                style={{ height: PITCH }}
+                                            >
+                                                heat {Math.round(r.heat)}%
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
-                                {r.heat != null && (
-                                    <div className="text-[0.85em] text-muted">heat {Math.round(r.heat)}%</div>
-                                )}
+                            )
+                        }
+                        if (compact) {
+                            // Narrow fallback, three grid squares per phase: text line, LED row, heat track.
+                            return (
+                                <div
+                                    key={phase}
+                                    data-testid={`fuse-phase-${phase}`}
+                                    data-layout="two-line"
+                                    style={{ height: `calc(3 * ${PITCH})` }}
+                                >
+                                    <div
+                                        className="flex items-center justify-between gap-2 tabular-nums"
+                                        style={{ height: PITCH }}
+                                    >
+                                        <span className="font-bold tracking-wider text-muted">L{phase}</span>
+                                        <span className="whitespace-nowrap">
+                                            {amps}
+                                            {r.heat != null && (
+                                                <span className="text-muted"> · heat {Math.round(r.heat)}%</span>
+                                            )}
+                                        </span>
+                                    </div>
+                                    <div style={{ height: PITCH }}>{led}</div>
+                                    <div className="flex items-center" style={{ height: PITCH }}>
+                                        {heatBar}
+                                    </div>
+                                </div>
+                            )
+                        }
+                        return (
+                            <div
+                                key={phase}
+                                data-testid={`fuse-phase-${phase}`}
+                                className={`grid items-center ${cols} gap-x-2`}
+                            >
+                                <span className="font-bold tracking-wider text-muted">L{phase}</span>
+                                <div className="min-w-0">
+                                    {led}
+                                    {heatBar}
+                                </div>
+                                <div className="text-right leading-tight tabular-nums">
+                                    <div data-testid={`fuse-amps-${phase}`} className={ampsClass}>
+                                        {r.amps.toFixed(1)} <span className="font-medium text-muted">A</span>
+                                    </div>
+                                    {r.heat != null && (
+                                        <div className="text-[0.85em] text-muted">heat {Math.round(r.heat)}%</div>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    )
-                })}
+                        )
+                    })}
+                </div>
             </div>
         </div>
     )

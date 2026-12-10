@@ -122,7 +122,7 @@ function RootLayout() {
             {updater.available && showUpdateCard && (
                 <UpdateCard updater={updater} onClose={() => setShowUpdateCard(false)} />
             )}
-            <div className="lg:pl-[96px]">
+            <div className="app-zoom lg:pl-[calc(96px/var(--ui-zoom))]">
                 <UpdateBanner updater={updater} onOpen={() => setShowUpdateCard(true)} />
                 {/* Show health alerts whenever issues exist (critical or warning) */}
                 {healthStatus && healthStatus.issues.length > 0 && <SystemAlert health={healthStatus} />}

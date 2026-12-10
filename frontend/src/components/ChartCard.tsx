@@ -1,4 +1,6 @@
+import { BarChart3, ChevronDown, Clock } from 'lucide-react'
 import Card from './Card'
+import CornerFrame from './gridFinancial/CornerFrame'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart as ChartJS, ChartConfiguration, ChartDataset, Plugin, ScriptableContext } from 'chart.js/auto'
 import type { Chart, Scale, Tick, ChartData } from 'chart.js/auto'
@@ -708,6 +710,9 @@ const actionStripPlugin: Plugin = {
 
 // Chart configuration helpers removed and consolidated into applyData
 
+const CHART_PILL =
+    'inline-flex items-center gap-1 rounded-md border border-line bg-surface2 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted transition-colors hover:border-muted hover:text-text'
+
 const DETAILS_KEY = 'darkstar-chart-details'
 
 function readDetailsPref(): boolean {
@@ -1277,10 +1282,18 @@ export default function ChartCard({
     return (
         // Outer wrapper holds ref for click-away detection (clears selection when tapping outside card on mobile)
         <div ref={cardRef}>
-            <Card className="p-4 md:p-6">
-                <div className="flex items-baseline justify-between pb-2">
-                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-                        <div className="text-sm text-muted">Schedule Overview</div>
+            <Card className="flex flex-col gap-2.5 px-4 pb-3 pt-3">
+                <div
+                    data-testid="chart-header"
+                    className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-2"
+                >
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                        <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-text">
+                            <div className="grid h-5 w-5 place-items-center rounded-md bg-accent/10 text-accent-ink">
+                                <Clock className="h-3 w-3" />
+                            </div>
+                            <span>Schedule</span>
+                        </div>
                         <div className="sched-legend" aria-label="Solid line is actual, dashed line is plan">
                             <span className="sched-legend__item">
                                 <span className="sched-legend__swatch" data-form="actual" />
@@ -1298,10 +1311,10 @@ export default function ChartCard({
                             )}
                         </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                         {isZoomed && (
                             <button
-                                className="rounded-pill px-3 py-1 text-[11px] font-semibold uppercase tracking-wide border border-line/60 text-muted hover:border-accent hover:text-accent transition"
+                                className={CHART_PILL}
                                 onClick={() => {
                                     if (chartRef.current) {
                                         chartRef.current.resetZoom()
@@ -1314,24 +1327,28 @@ export default function ChartCard({
                             </button>
                         )}
                         <button
-                            className="rounded-pill px-3 py-1 text-[11px] font-semibold uppercase tracking-wide border border-line/60 text-muted hover:border-accent hover:text-accent transition"
+                            className={`${CHART_PILL} ${showDetails ? 'border-accent/40 bg-accent/10 text-accent-ink' : ''}`}
                             onClick={toggleDetails}
                             aria-pressed={showDetails}
                         >
                             Details
                         </button>
                         <button
-                            className="rounded-pill px-3 py-1 text-[11px] font-semibold uppercase tracking-wide border border-line/60 text-muted hover:border-accent hover:text-accent transition"
+                            className={`${CHART_PILL} ${showOverlayMenu ? 'border-accent/40 bg-accent/10 text-accent-ink' : ''}`}
                             onClick={() => setShowOverlayMenu((v) => !v)}
                         >
-                            Overlays
+                            <span>Overlays</span>
+                            <ChevronDown
+                                className={`h-2.5 w-2.5 transition-transform ${showOverlayMenu ? 'rotate-180' : ''}`}
+                                aria-hidden
+                            />
                         </button>
                     </div>
                 </div>
                 {showOverlayMenu && (
-                    <div className="mt-2 flex items-center justify-between gap-4">
+                    <CornerFrame className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2">
                         {/* Main overlay toggles  */}
-                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        <div className="flex flex-wrap gap-1.5">
                             {(
                                 [
                                     ['Price', 'price', 'bg-grid/20 border-grid'],
@@ -1355,10 +1372,10 @@ export default function ChartCard({
                                         e.preventDefault()
                                         setOverlays((o) => ({ ...o, [key]: !o[key as keyof typeof o] }))
                                     }}
-                                    className={`rounded-full px-2.5 py-0.5 border transition-all duration-150 font-medium ${
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
                                         overlays[key as keyof typeof overlays]
-                                            ? `${activeClass} shadow-sm`
-                                            : 'border-line/40 text-muted/60 hover:border-line hover:text-muted'
+                                            ? `${activeClass} text-text`
+                                            : 'border-line/60 text-muted/70 hover:border-muted hover:text-muted'
                                     }`}
                                 >
                                     {label}
@@ -1371,77 +1388,82 @@ export default function ChartCard({
                                 e.preventDefault()
                                 setOverlays((o) => ({ ...o, showActual: !o.showActual }))
                             }}
-                            className={`rounded-full px-3 py-1 border text-[10px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
                                 overlays.showActual
-                                    ? 'bg-accent text-canvas border-accent shadow-md shadow-accent/30'
-                                    : 'border-line/40 text-muted/60 hover:border-accent hover:text-accent'
+                                    ? 'border-accent bg-accent text-on-accent'
+                                    : 'border-line/60 text-muted/70 hover:border-accent hover:text-accent-ink'
                             }`}
                         >
-                            📊 Actual
+                            <BarChart3 className="h-3 w-3" aria-hidden />
+                            Actual
                         </button>
-                    </div>
+                    </CornerFrame>
                 )}
                 {slotInfo && compact && (
-                    <div
-                        className="sched-panel mt-1"
-                        data-slot-panel
-                        data-phase={slotInfo.phase}
-                        data-estimated={slotInfo.estimated ? 'true' : 'false'}
-                        data-expanded={showDetails ? 'true' : 'false'}
-                        data-pinned={pinnedIndex !== null ? 'true' : 'false'}
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <div className="sched-panel__head">
-                            <span
-                                className="sched-panel__phase"
-                                data-phase={compact.estimated ? 'estimated' : compact.phase}
-                            >
-                                {compact.badge}
-                            </span>
-                            <span className="sched-panel__time">{slotInfo.range}</span>
-                            {showDetails ? (
-                                <span className="sched-panel__action">{slotInfo.action}</span>
-                            ) : (
-                                <span className="sched-panel__summary">{compact.parts.join(' · ')}</span>
+                    <CornerFrame className="px-3 py-2">
+                        <div
+                            className="sched-panel"
+                            data-slot-panel
+                            data-phase={slotInfo.phase}
+                            data-estimated={slotInfo.estimated ? 'true' : 'false'}
+                            data-expanded={showDetails ? 'true' : 'false'}
+                            data-pinned={pinnedIndex !== null ? 'true' : 'false'}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="sched-panel__head">
+                                <span
+                                    className="sched-panel__phase"
+                                    data-phase={compact.estimated ? 'estimated' : compact.phase}
+                                >
+                                    {compact.badge}
+                                </span>
+                                <span className="sched-panel__time">{slotInfo.range}</span>
+                                {showDetails ? (
+                                    <span className="sched-panel__action">{slotInfo.action}</span>
+                                ) : (
+                                    <span className="sched-panel__summary">{compact.parts.join(' · ')}</span>
+                                )}
+                            </div>
+                            {showDetails && (
+                                <div className="sched-panel__groups">
+                                    {slotInfo.groups.map((group) => (
+                                        <div key={group.title} className="sched-panel__group">
+                                            <div className="sched-panel__title">{group.title}</div>
+                                            {group.rows.map((row) => (
+                                                <div key={row.key} className="sched-panel__row">
+                                                    <span className="sched-panel__dot" data-tone={row.tone} />
+                                                    <span className="sched-panel__label">{row.label}</span>
+                                                    <span className="sched-panel__value">
+                                                        {row.value}
+                                                        {row.plan && (
+                                                            <span className="sched-panel__plan"> plan {row.plan}</span>
+                                                        )}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                            {group.note && <div className="sched-panel__note">{group.note}</div>}
+                                        </div>
+                                    ))}
+                                </div>
                             )}
                         </div>
-                        {showDetails && (
-                            <div className="sched-panel__groups">
-                                {slotInfo.groups.map((group) => (
-                                    <div key={group.title} className="sched-panel__group">
-                                        <div className="sched-panel__title">{group.title}</div>
-                                        {group.rows.map((row) => (
-                                            <div key={row.key} className="sched-panel__row">
-                                                <span className="sched-panel__dot" data-tone={row.tone} />
-                                                <span className="sched-panel__label">{row.label}</span>
-                                                <span className="sched-panel__value">
-                                                    {row.value}
-                                                    {row.plan && (
-                                                        <span className="sched-panel__plan"> plan {row.plan}</span>
-                                                    )}
-                                                </span>
-                                            </div>
-                                        ))}
-                                        {group.note && <div className="sched-panel__note">{group.note}</div>}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
+                    </CornerFrame>
                 )}
-                <div className="h-[300px] md:h-[320px] relative mt-2">
-                    {hasNoDataMessage && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-surface/90 rounded-lg">
-                            <div className="text-center">
-                                <div className="text-lg font-semibold text-accent mb-2">No Price Data</div>
-                                <div className="text-sm text-muted">
-                                    Schedule data not available yet. Check back later for prices.
+                <CornerFrame className="p-1.5">
+                    <div className="relative h-[300px] md:h-[320px]">
+                        {hasNoDataMessage && (
+                            <div className="absolute inset-0 flex items-center justify-center bg-surface/90 rounded-lg">
+                                <div className="text-center">
+                                    <div className="text-lg font-semibold text-accent mb-2">No Price Data</div>
+                                    <div className="text-sm text-muted">
+                                        Schedule data not available yet. Check back later for prices.
+                                    </div>
                                 </div>
                             </div>
-                        </div>
-                    )}
-                    <canvas ref={ref} style={{ display: hasNoDataMessage ? 'none' : 'block' }} />
-                </div>
+                        )}
+                        <canvas ref={ref} style={{ display: hasNoDataMessage ? 'none' : 'block' }} />
+                    </div>
+                </CornerFrame>
             </Card>
         </div>
     )

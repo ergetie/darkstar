@@ -239,7 +239,7 @@ export default function LoadBalancerPanel({
 
     return (
         <Card className="min-w-0 shrink-0 overflow-visible !p-0">
-            <div data-testid="lb-panel">
+            <div data-testid="lb-panel" className="rounded-[inherit]">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-[inherit] border-b border-line/20 bg-surface2/60 px-4 py-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-text">

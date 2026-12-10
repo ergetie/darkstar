@@ -20,11 +20,16 @@ vi.mock('../lib/hooks', () => ({ useSocket: () => undefined, useSocketStatus: ()
 vi.mock('../lib/useEvChargers', () => ({ useEvChargers: () => ({ chargers: [], refresh: vi.fn() }) }))
 vi.mock('../lib/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }))
 vi.mock('../components/ChartCard', () => ({ default: () => null }))
-vi.mock('../components/PowerFlowTabs', () => ({ default: () => null }))
+vi.mock('../components/PowerFlowPanel', () => ({ default: () => null }))
+vi.mock('../components/LoadBalancerCard', () => ({ default: () => null }))
+vi.mock('../components/EvCard', () => ({ default: () => null }))
+vi.mock('../lib/useLoadBalancerStatus', () => ({
+    useLoadBalancerStatus: () => ({ status: null, liveStatus: null, available: false }),
+}))
 vi.mock('../components/PowerFlowHouse', () => ({ computeHouseKw: () => 0 }))
 vi.mock('../components/CommandBar', () => ({ default: () => null }))
 vi.mock('../components/BatteryStrategyCard', () => ({ default: () => null }))
-vi.mock('../components/CommandDomains', () => ({ GridDomain: () => null, ResourcesDomain: () => null }))
+vi.mock('../components/gridFinancial/GridFinancialCard', () => ({ default: () => null }))
 
 import Dashboard from './Dashboard'
 

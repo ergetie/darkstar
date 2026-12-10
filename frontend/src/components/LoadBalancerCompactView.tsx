@@ -1,14 +1,37 @@
 import { statusPoints, usePointStale } from './useFuseStatus'
 import { FuseChipRow, FusePointTelemetry } from './FuseTelemetry'
-import { Link } from 'react-router-dom'
+import CornerFrame from './gridFinancial/CornerFrame'
+import { useLedAlignedGrid } from '../lib/useLedAlignedGrid'
+import type { ReactNode } from 'react'
 import { DEFAULT_TARGET_PERCENT } from '../lib/fuseRadar'
 import { compactChips } from '../lib/loadBalancerPanel'
 import { powerFlowPadX } from '../lib/powerFlowGeometry'
 import { useElementWidth } from '../lib/useElementWidth'
 import type { LoadBalancerStatusResponse } from '../lib/api'
 
-/** Dashboard body of the fuse protection tab (the status chip lives in the tab row, see FuseStatusChip). */
-export default function LoadBalancerCompactView({ status }: { status: LoadBalancerStatusResponse | null }) {
+/** Corner frame of one point whose blueprint grid follows the point's LED rows (horizontally and vertically). */
+function PointFrame({ children }: { children: ReactNode }) {
+    const [frameRef, frameStyle] = useLedAlignedGrid<HTMLDivElement>()
+    return (
+        <CornerFrame className="px-2.5 py-2" grid frameRef={frameRef} style={frameStyle}>
+            {children}
+        </CornerFrame>
+    )
+}
+
+/**
+ * Dashboard body of the Load Balancer card (header and status chip live in LoadBalancerCard): the points are stacked
+ * at the top, one column at the full card width; the footer with the device chips and the Details button that opens
+ * the card's details drawer is pinned to the bottom.
+ */
+export default function LoadBalancerCompactView({
+    status,
+    onOpenDetails,
+}: {
+    status: LoadBalancerStatusResponse | null
+    /** Opens the details drawer; gets the button so focus can return to it. */
+    onOpenDetails: (trigger: HTMLElement) => void
+}) {
     const staleById = usePointStale(status)
     const [ref, width] = useElementWidth<HTMLDivElement>()
     if (!status) {
@@ -16,7 +39,6 @@ export default function LoadBalancerCompactView({ status }: { status: LoadBalanc
     }
 
     const points = statusPoints(status)
-    const grid = points.length > 2
     const chips = compactChips(status)
     const reason = status.reason.replace(/(?:^|;\s*)Fuse heat:.*$/, '').trim()
     const heatSummary = points
@@ -25,54 +47,45 @@ export default function LoadBalancerCompactView({ status }: { status: LoadBalanc
                 `${p.name || p.id}: ${[1, 2, 3].map((n) => `L${n} ${Math.round(p.phase_heat_percent?.[n] ?? 0)}%`).join(', ')}`,
         )
         .join('; ')
-    const cols = grid ? 2 : 1
-    const rows = Math.ceil(points.length / cols)
-    // Same horizontal inset as the Flow tab's modules.
+    // Same horizontal inset as the Power Flow card's modules.
     const padX = powerFlowPadX(width)
 
     return (
         <section
             ref={ref}
             aria-label="Fuse protection"
-            className="flex w-full flex-col pb-2 pt-3 font-mono"
+            className="flex min-h-0 w-full flex-1 flex-col gap-3 pb-3 pt-3 font-mono"
             style={{ paddingLeft: padX, paddingRight: padX }}
         >
-            <div className={`grid min-h-0 flex-1 auto-rows-fr ${grid ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                {points.map((point, i) => {
-                    const lastRow = Math.floor(i / cols) === rows - 1
-                    const border = [
-                        lastRow ? '' : 'border-b border-line/20',
-                        grid && i % 2 === 0 && i < points.length - 1 ? 'border-r border-line/20 pr-3' : '',
-                        grid && i % 2 === 1 ? 'pl-3' : '',
-                    ].join(' ')
-                    return (
-                        <div key={point.id} className={`flex min-h-0 items-center ${border}`}>
-                            <FusePointTelemetry
-                                testId={`lb-compact-point-${point.id}`}
-                                point={point}
-                                stale={Boolean(staleById[point.id])}
-                                targetPercent={status.target_margin_percent ?? DEFAULT_TARGET_PERCENT}
-                                enabled={status.enabled}
-                                density={points.length > 1 ? 'compact' : 'normal'}
-                                className="w-full"
-                            />
-                        </div>
-                    )
-                })}
+            <div data-testid="lb-compact-points" className="flex flex-col gap-4">
+                {points.map((point) => (
+                    <PointFrame key={point.id}>
+                        <FusePointTelemetry
+                            testId={`lb-compact-point-${point.id}`}
+                            point={point}
+                            stale={Boolean(staleById[point.id])}
+                            targetPercent={status.target_margin_percent ?? DEFAULT_TARGET_PERCENT}
+                            enabled={status.enabled}
+                            density="compact"
+                            bare
+                        />
+                    </PointFrame>
+                ))}
             </div>
 
             <p className="sr-only">
                 {reason ? `${reason}. ` : ''}Estimated fuse heat — {heatSummary}
             </p>
 
-            <div className="mt-2 flex min-h-8 shrink-0 items-center justify-between gap-3 border-t border-line/20 pt-2">
+            <div className="mt-auto flex min-h-8 shrink-0 items-center justify-between gap-3 border-t border-line pt-2.5">
                 <FuseChipRow chips={chips} compact />
-                <Link
-                    to="/executor"
-                    className="shrink-0 font-mono text-[11px] font-bold uppercase tracking-wider text-accent hover:underline"
+                <button
+                    type="button"
+                    onClick={(e) => onOpenDetails(e.currentTarget)}
+                    className="shrink-0 rounded px-1 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent-ink hover:underline"
                 >
                     Details →
-                </Link>
+                </button>
             </div>
         </section>
     )

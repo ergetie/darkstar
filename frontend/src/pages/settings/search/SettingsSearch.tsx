@@ -138,7 +138,7 @@ export const SettingsSearch: React.FC<SettingsSearchProps> = ({ advancedMode, co
             </div>
 
             {showPanel && (
-                <div className="absolute z-30 mt-2 w-full max-h-[70vh] overflow-y-auto rounded-xl border border-line/50 bg-surface shadow-2xl">
+                <div className="absolute z-30 mt-2 w-full max-h-[calc(70vh/var(--ui-zoom))] overflow-y-auto rounded-xl border border-line/50 bg-surface shadow-2xl">
                     {combined.length === 0 ? (
                         <div className="p-4 text-sm text-muted">No matches for &ldquo;{query}&rdquo;</div>
                     ) : (

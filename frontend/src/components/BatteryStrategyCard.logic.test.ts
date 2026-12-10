@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
     computeFloorBreakdown,
     computeSocContextMessage,
-    computeSparklineBars,
-    SPARKLINE_MIN_BAR_PERCENT,
     describePriceReserve,
     buildPriceOutlookTooltip,
 } from './BatteryStrategyCard'
@@ -68,37 +66,6 @@ describe('computeSocContextMessage', () => {
         expect(
             computeSocContextMessage({ currentAction: undefined, soc: 30, socTarget: 80, priceOutlook: undefined }),
         ).toBeNull()
-    })
-})
-
-describe('computeSparklineBars', () => {
-    it('gives a single-day outlook a finite, visible bar (min === max)', () => {
-        const result = computeSparklineBars([1.5])
-        expect(result.range).toBe(1) // guarded fallback, not 0
-        expect(result.heights).toHaveLength(1)
-        expect(result.heights[0]).toBeGreaterThanOrEqual(SPARKLINE_MIN_BAR_PERCENT)
-        expect(Number.isFinite(result.heights[0])).toBe(true)
-    })
-
-    it('scales the cheapest day to the minimum and the dearest to 100%', () => {
-        const result = computeSparklineBars([1, 2, 3])
-        expect(result.minPrice).toBe(1)
-        expect(result.maxPrice).toBe(3)
-        expect(result.range).toBe(2)
-        expect(result.heights[0]).toBe(SPARKLINE_MIN_BAR_PERCENT)
-        expect(result.heights[2]).toBe(100)
-        expect(result.heights[1]).toBeCloseTo((SPARKLINE_MIN_BAR_PERCENT + 100) / 2)
-    })
-
-    it('places the reference line on the bar scale and clamps it', () => {
-        expect(computeSparklineBars([1, 3], 2).refPercent).toBeCloseTo((SPARKLINE_MIN_BAR_PERCENT + 100) / 2)
-        expect(computeSparklineBars([1, 3], 10).refPercent).toBe(100)
-        expect(computeSparklineBars([1, 3], -5).refPercent).toBe(SPARKLINE_MIN_BAR_PERCENT)
-        expect(computeSparklineBars([1, 3], null).refPercent).toBeNull()
-    })
-
-    it('handles an empty series', () => {
-        expect(computeSparklineBars([]).heights).toEqual([])
     })
 })
 

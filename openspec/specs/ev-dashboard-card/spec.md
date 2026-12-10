@@ -1,53 +1,16 @@
 # ev-dashboard-card Specification
 
 ## Purpose
-Define the EV controls on the dashboard Energy Resources card: the persisted Metrics/EV tab, per-charger goal controls, progress and status display, and at-risk and prerequisite hints, so users can set and monitor EV charging goals.
+Define the dashboard EV card: per-charger goal pill and LED target bar, progress and status display, and at-risk and prerequisite hints, so users can set and monitor EV charging goals.
+
 ## Requirements
-### Requirement: EV controls live in a persisted tab inside the Energy Resources card
-The Energy Resources card SHALL include a "Metrics | EV" tab switch when `has_ev_charger` is true. The "Metrics" tab SHALL show the existing resource metrics (including the at-a-glance EV summary line); the "EV" tab SHALL show the per-charger goal controls. The active tab SHALL be persisted in `localStorage` (reusing the ChartCard overlay-persistence pattern: a versioned key, migration, and a new-user default of `"metrics"`).
 
-#### Scenario: EV tab only when a charger exists
-- **WHEN** `has_ev_charger` is false
-- **THEN** no EV tab SHALL be shown and the card SHALL render the metrics as today
-
-#### Scenario: Active tab remembered across reloads
-- **WHEN** the user selects the "EV" tab and reloads the page
-- **THEN** the card SHALL reopen on the "EV" tab
-
-#### Scenario: Metrics tab keeps the EV summary
-- **WHEN** the "Metrics" tab is active
-- **THEN** the at-a-glance EV line (plug state + today's kWh) SHALL still be visible
-
-### Requirement: EV tab shows goal controls per charger (no modes)
-For each configured charger, the EV tab SHALL render: a target SoC % slider (default 80), a ready-by time input, a repeat selector (Every day / Weekdays / Weekends / Every N days / Specific date), a date input shown only for "Specific date", and a keep-charger-on-after-target checkbox. **No "EV-before-battery priority" checkbox** — surplus ordering is owned by the shipped `excess_pv.priority[]` list (home battery implicitly first via `soc_threshold_percent`).
-
-#### Scenario: Set a daily goal
-- **WHEN** the user sets target 80%, ready-by 07:00, repeat "Every day"
-- **THEN** the frontend SHALL call `POST /api/ev/chargers/{id}/schedule` with those values
-
-#### Scenario: Specific-date goal
-- **WHEN** the user selects repeat "Specific date"
-- **THEN** a date input SHALL appear and SHALL be sent as `ready_by_date` with `repeat: none`
-
-#### Scenario: Keep-on-after-target toggle
-- **WHEN** the user toggles keep-charger-on-after-target
-- **THEN** the frontend SHALL send `keep_on_after_target` on the next write
-
-#### Scenario: Multiple chargers
-- **WHEN** more than one charger is configured
-- **THEN** the EV tab SHALL render an independent control block per charger
-
-#### Scenario: No mode dropdown and controls write the schedule
-- **WHEN** the EV tab renders a charger's controls
-- **THEN** there SHALL be no "daily vs multi-day" mode dropdown
-- **AND** changing any control SHALL call the schedule write API
-
-### Requirement: EV tab shows read-only progress and status
-The EV tab SHALL display, per charger, a progress bar, a Delivered Today value, a status badge and a planned per-day estimate, as specified in the scenarios below.
+### Requirement: EV card shows progress and status
+The EV card SHALL display, per charger, a readout "SoC -> target" with a percent-of-goal figure, the LED target bar whose lit cells show the state of charge (the delivered share of the goal for a charger without a SoC sensor), a Delivered Today value, a Remaining Need value, a status chip (shown in capitals) and a planned per-day estimate, as specified in the scenarios below.
 
 #### Scenario: On-track goal
 - **WHEN** the charger is progressing toward its target within the deadline
-- **THEN** the badge SHALL read "On track" and the progress bar SHALL reflect SoC relative to target
+- **THEN** the status chip SHALL read "On track" and the lit cells and percent of goal SHALL reflect SoC relative to target
 
 #### Scenario: Delivered exceeds remaining need
 - **WHEN** Delivered Today is 22 kWh but SoC is 50% with an 80% target
@@ -55,11 +18,11 @@ The EV tab SHALL display, per charger, a progress bar, a Delivered Today value, 
 
 #### Scenario: Goal complete
 - **WHEN** SoC is at or above target
-- **THEN** the badge SHALL read "Complete" and progress SHALL be 100%, without showing a "Target 0.0 kWh (0% of goal)" label
+- **THEN** the status chip SHALL read "Complete" and progress SHALL be 100%, without showing a "Target 0.0 kWh (0% of goal)" label
 
 #### Scenario: Behind
 - **WHEN** the ready-by has passed (or is unreachable) with energy still required
-- **THEN** the badge SHALL read "Behind" and SHALL show the remaining kWh
+- **THEN** the status chip SHALL read "Behind" and SHALL show the remaining kWh
 
 #### Scenario: Mixed known and estimated days
 - **WHEN** `planned_by_day` has today `known` 0 kWh, tomorrow `known` 8 kWh, and D+2 `estimated` 14 kWh
@@ -70,40 +33,29 @@ The EV tab SHALL display, per charger, a progress bar, a Delivered Today value, 
 - **THEN** the per-day section SHALL be hidden
 
 #### Scenario: Progress bar computation
-- **WHEN** the EV tab shows a charger's progress
-- **THEN** the progress bar and percent SHALL be computed as current SoC divided by the target SoC (clamped 0-100%) for chargers with a SoC sensor, and as delivered kWh divided by required kWh (clamped 0-100%) for chargers without one
-- **AND** the bar SHALL never show 100% from missing data
+- **WHEN** the EV card shows a charger's progress
+- **THEN** the percent of goal SHALL be computed as current SoC divided by the target SoC (clamped 0-100%) for chargers with a SoC sensor, and as delivered kWh divided by required kWh (clamped 0-100%) for chargers without one
+- **AND** the figure SHALL never show 100% from missing data
 
 #### Scenario: Delivered Today and status badge
-- **WHEN** the EV tab shows a charger's status
-- **THEN** it SHALL show "Delivered Today" as an informational kWh value that does not drive the progress bar for chargers with SoC
-- **AND** it SHALL show a status badge (`on_track` / `behind` / `complete` / `idle` / `paused_by_load_balancer`)
+- **WHEN** the EV card shows a charger's status
+- **THEN** it SHALL show "Delivered Today" as an informational kWh value that does not drive the progress for chargers with SoC
+- **AND** it SHALL show a status chip (`on_track` / `behind` / `complete` / `idle` / `paused_by_load_balancer`)
 
 #### Scenario: Planned per-day chips
-- **WHEN** the EV tab shows the planned per-day estimate from `planned_by_day`
+- **WHEN** the EV card shows the planned per-day estimate from `planned_by_day`
 - **THEN** it SHALL render one chip per day from today through the deadline day, showing the planned kWh
 - **AND** chips with `basis: "known"` SHALL render solid
 - **AND** chips with `basis: "estimated"` SHALL render visually de-emphasised with an "est." label and a tooltip explaining that the value is based on forecast prices
 - **AND** today's chip SHALL be highlighted
 - **AND** the section title SHALL read "Planned per day", not "Upcoming Daily Quotas"
 
-### Requirement: EV tab indicates HA-driven values and missing HA entities
-When a goal field is currently driven by Home Assistant (`source: "ha"`), the EV tab SHALL indicate that. When a goal is active but no HA entities are configured, the tab SHALL show a non-blocking tip about connecting HA helpers.
-
-#### Scenario: HA-driven indicator
-- **WHEN** a charger's goal `source` is `"ha"`
-- **THEN** the tab SHALL show that the value comes from Home Assistant
-
-#### Scenario: Tip when no HA entities
-- **WHEN** a goal is active and the charger has no `ha_ready_by_entity` / `ha_target_soc_entity`
-- **THEN** the tab SHALL show a subtle tip to connect HA helpers for automation/voice control
-
-### Requirement: EV tab surfaces the Excess-PV priority-list prerequisite (surplus absorption off)
-Surplus-PV absorption requires the charger to be listed as an `ev` entry in `excess_pv.priority[]` (configured under Settings → Advanced → "Excess PV Dispatch"). For a current-type charger not found in that list, the EV tab SHALL show a non-blocking hint "Surplus absorption off — add this charger to Excess PV priority" with a jump-link to that Advanced editor.
+### Requirement: EV card surfaces the Excess-PV priority-list prerequisite (surplus absorption off)
+Surplus-PV absorption requires the charger to be listed as an `ev` entry in `excess_pv.priority[]` (configured under Settings → Advanced → "Excess PV Dispatch"). For a current-type charger not found in that list, the EV card SHALL show a non-blocking hint "Surplus PV off — add this charger to Excess PV priority" with a jump-link to that Advanced editor in the goal dropdown, and a "Surplus PV off" chip in the card footer for a charger with a goal.
 
 #### Scenario: Current-type charger missing from priority list
 - **WHEN** a configured current-type charger is not referenced by any entry in `excess_pv.priority[]`
-- **THEN** the EV tab SHALL show the "Surplus absorption off" hint with a jump-link to the Advanced "Excess PV Dispatch" editor
+- **THEN** the EV card SHALL show the "Surplus PV off" hint with a jump-link to the Advanced "Excess PV Dispatch" editor
 
 #### Scenario: Jump-link works under HA Ingress
 - **WHEN** the app is served under an HA Ingress path prefix and the user clicks the jump-link
@@ -111,32 +63,36 @@ Surplus-PV absorption requires the charger to be listed as an `ev` entry in `exc
 
 #### Scenario: Binary charger shown an informational limit
 - **WHEN** a configured charger has `type: binary`
-- **THEN** the EV tab SHALL display an informational note that binary chargers cannot absorb surplus (a current-type charger is required) and SHALL NOT show the "add to Excess PV priority" jump-link
+- **THEN** the EV card SHALL display an informational note that binary chargers cannot absorb surplus (a current-type charger is required) and SHALL NOT show the "add to Excess PV priority" jump-link
 
 #### Scenario: Current-type charger already in priority list
 - **WHEN** a configured current-type charger is referenced by an `ev` entry in `excess_pv.priority[]`
-- **THEN** the EV tab SHALL show no surplus hint (absorption is on)
+- **THEN** the EV card SHALL show no "off" hint (absorption is on, and the footer chip reads "Surplus PV")
 
 #### Scenario: Jump-link uses client-side routing
-- **WHEN** the EV tab shows the jump-link to the Advanced editor
+- **WHEN** the EV card shows the jump-link to the Advanced editor
 - **THEN** the jump-link SHALL use client-side routing (React Router `Link`, honoring the router basename) so it works under HA Ingress
 - **AND** raw anchors that trigger full-page navigation are a defect
 
 #### Scenario: Binary charger surplus note
-- **WHEN** the EV tab shows a binary charger (which can never absorb surplus)
+- **WHEN** the EV card shows a binary charger (which can never absorb surplus)
 - **THEN** it SHALL instead show an informational note that binary chargers cannot absorb surplus and that a current-type charger is required for free-PV charging
 
 ### Requirement: Paused-by-load-balancer status wording
-When the fuse balancer is currently throttling or shedding the EV (per-phase cap reached), the EV tab's status badge SHALL read "Paused by load balancer" rather than "behind on target", so the user understands the goal isn't failing — the fuse, a physical constraint, is the authority.
+When the fuse balancer is limiting the EV, the EV card's status badge SHALL name the load balancer instead of showing "behind on target", so the user understands the goal isn't failing — the fuse, a physical constraint, is the authority. The badge SHALL read "Throttling by Load Balancer" (warn tone) while the charger's current is reduced, "Paused by Load Balancer" (water tone) while charging is paused, and "Load Balancer Fail-Safe" (bad tone) while the stale-sensor fail-safe holds charging.
 
 #### Scenario: Balancer actively throttling the EV
 - **WHEN** the load balancer reports state `throttling` for this charger
-- **THEN** the badge SHALL show "Paused by load balancer" (blue)
+- **THEN** the badge SHALL show "Throttling by Load Balancer" in the warn tone
 - **AND** the underlying goal progress SHALL continue to be tracked but not surfaced as "behind"
+
+#### Scenario: Balancer pauses the EV
+- **WHEN** the load balancer reports state `paused` for this charger
+- **THEN** the badge SHALL show "Paused by Load Balancer" in the water tone
 
 #### Scenario: Stale-sensor fail-safe active
 - **WHEN** the load balancer reports state `stale_fallback` for this charger
-- **THEN** the badge SHALL indicate the balancer has paused charging (not "On track")
+- **THEN** the badge SHALL show "Load Balancer Fail-Safe" in the bad tone (not "On track")
 
 #### Scenario: Headroom recovers
 - **WHEN** the balancer resumes the EV (headroom healthy)
@@ -220,39 +176,8 @@ When the server reports `assumed_plugged: true` for an unplugged charger with an
 - **THEN** the card SHALL show "Planned from 22:00 — plug in the car" (or equivalent wording)
 - **AND** SHALL state that the house battery is not affected while the car is away
 
-### Requirement: Single charger fills the EV tab with actions at the bottom
-When exactly one charger is shown in the EV tab, its card SHALL fill the available height of the Energy Resources cell and its action buttons (Clear and Configure Goal) SHALL be pinned to the bottom.
-
-#### Scenario: One charger
-- **WHEN** one charger is shown
-- **THEN** its card fills the cell and the action buttons sit at the bottom
-
-#### Scenario: Several chargers
-- **WHEN** several chargers do not fit in the cell on desktop
-- **THEN** the list scrolls inside the cell and the dashboard row height is unchanged
-
-#### Scenario: Single charger with content taller than the cell
-- **WHEN** one charger is shown on desktop and its content is taller than the cell
-- **THEN** the Clear Goal and Configure Goal buttons SHALL be fully visible at the bottom of the card
-- **AND** the content above them SHALL scroll inside the card
-- **AND** the dashboard row height SHALL be unchanged
-
-#### Scenario: Editing a goal in a short cell
-- **WHEN** the goal form is open and taller than the cell
-- **THEN** the Save and Cancel buttons SHALL be fully visible and the form fields SHALL scroll
-
-#### Scenario: Charger list sizing on desktop
-- **WHEN** the EV tab is displayed on desktop
-- **THEN** the charger list SHALL fill the cell without increasing the height of the dashboard row
-- **AND** it SHALL scroll inside the cell when several chargers do not fit
-
-#### Scenario: Action buttons always visible
-- **WHEN** a charger card's content does not fit
-- **THEN** the action buttons SHALL always be visible without scrolling
-- **AND** the content between the header and the buttons SHALL scroll inside the card and SHALL never be clipped unreachably
-
 ### Requirement: EV card colours use theme tokens
-Status badges, the HA-driven badge, the keep-enabled indicator and the surplus-PV hints on the EV card SHALL use design-system colour tokens (good, warn, water) rather than fixed palette colours, so they are readable in both light and dark themes. Text on gold (accent) buttons and the active tab of the Energy Resources card SHALL be dark in both themes.
+Status chips, the HA-driven chip, the keep-enabled indicator and the surplus-PV hints on the EV card SHALL use design-system colour tokens (good, warn, water) rather than fixed palette colours, so they are readable in both light and dark themes. Accent-coloured text SHALL use the `accent-ink` token and text on gold (accent) buttons SHALL be dark in both themes.
 
 #### Scenario: Hints readable in light mode
 - **WHEN** the theme is light and the surplus-PV hint is shown
@@ -261,3 +186,97 @@ Status badges, the HA-driven badge, the keep-enabled indicator and the surplus-P
 #### Scenario: Dark text on gold buttons
 - **WHEN** the "Configure Goal" button is shown
 - **THEN** its label uses the on-accent (dark) text colour
+
+### Requirement: EV card shows goal controls per charger (no modes)
+For each configured charger the EV card SHALL render a goal pill ("By 07:00 · Once", or "Set goal" without a goal) that opens a "Charge goal" dropdown, and an LED target bar. Edits in the dropdown stay in a draft until Save goal; Escape or a click outside closes it and returns focus to the pill. **No "EV-before-battery priority" checkbox** exists: surplus ordering is owned by the shipped `excess_pv.priority[]` list (home battery implicitly first via `soc_threshold_percent`).
+
+#### Scenario: Set a daily goal
+- **WHEN** the user sets target 80%, ready-by 07:00, repeat "Daily" and saves
+- **THEN** the frontend SHALL call `POST /api/ev/chargers/{id}/schedule` with those values
+
+#### Scenario: One-off goal
+- **WHEN** the user selects repeat "Once"
+- **THEN** a date input SHALL appear and SHALL be sent as `ready_by_date` with `repeat: none`
+- **AND** a date and time that have already passed SHALL be refused before saving, or replaced by the next 07:00-style deadline when the target is changed from the bar
+
+#### Scenario: Keep-on-after-target toggle
+- **WHEN** the user toggles keep-charger-on-after-target and saves
+- **THEN** the frontend SHALL send `keep_on_after_target` with the write
+
+#### Scenario: Target set from the bar
+- **WHEN** the user drags the target bar to 70 % and releases
+- **THEN** the goal is saved with target 70 % and the other fields unchanged, and nothing is saved while the drag is in progress
+
+#### Scenario: Bar grows with the card
+- **WHEN** the card is wide enough for more than 20 LEDs
+- **THEN** the bar has more cells and the target stays a multiple of 5 %
+
+#### Scenario: Multiple chargers
+- **WHEN** more than one charger is configured
+- **THEN** the EV card SHALL render an independent goal pill, bar and status per charger
+
+#### Scenario: No mode dropdown and controls write the schedule
+- **WHEN** the EV card renders a charger's controls
+- **THEN** there SHALL be no "daily vs multi-day" mode dropdown
+- **AND** saving or clearing a goal SHALL call the schedule write API
+
+#### Scenario: Dropdown contents
+- **WHEN** the dropdown is open
+- **THEN** it offers a target stepper (steps of 5 %, 10 to 100 %, default 80), a ready-by time, a repeat selector (Once, Daily, Weekdays, Weekends, Every N days), a date only for Once, a number of days only for Every N days, a keep-on-after-target toggle, the surplus-PV status, Save goal and, with a goal, Clear goal
+
+#### Scenario: Keyboard on the bar
+- **WHEN** the bar has focus and the user presses an arrow key, Home or End
+- **THEN** the target steps by 5 % or jumps to the limit and is saved shortly after the last key press
+
+#### Scenario: Bar without a goal
+- **WHEN** the user sets a target on a charger without a goal
+- **THEN** a goal is created with ready-by 07:00 and repeat once
+
+#### Scenario: Pointer mapping
+- **WHEN** the pointer is at a fraction f of the bar
+- **THEN** the target is ceil(f x 20) x 5 percent whatever the bar length
+
+### Requirement: EV card indicates HA-driven values
+When a goal field is currently driven by Home Assistant (`source: "ha"`), the EV card SHALL indicate that with an "HA-Driven" chip in its header.
+
+#### Scenario: HA-driven indicator
+- **WHEN** a charger's goal `source` is `"ha"`
+- **THEN** the card SHALL show the HA-Driven chip
+
+### Requirement: EV charging has its own dashboard card
+When an EV charger is configured (`has_ev_charger`) the Dashboard SHALL show an "EV Charging" card, placed per `dashboard-layout`, without tabs or a persisted tab preference. The card SHALL have its own charger list and one section per charger that is not externally controlled, divided by hairlines and titled by the charger's name when there is more than one.
+
+#### Scenario: Charger configured
+- **WHEN** `has_ev_charger` is true and a charger is visible
+- **THEN** the EV card shows that charger's section
+
+#### Scenario: No charger
+- **WHEN** `has_ev_charger` is false
+- **THEN** no EV card is shown
+
+#### Scenario: Externally controlled charger
+- **WHEN** a charger is externally controlled
+- **THEN** it has no section in the card
+
+#### Scenario: Loading and empty states
+- **WHEN** the chargers are loading, failed to load or none is enabled
+- **THEN** the card shows the matching message under its header
+
+#### Scenario: Message texts
+- **WHEN** the chargers are loading
+- **THEN** the card reads "Loading chargers…"
+- **WHEN** loading failed and no charger is known
+- **THEN** it shows the error text
+- **WHEN** no charger is visible
+- **THEN** it reads "No EV chargers enabled or configured."
+
+### Requirement: Chargers share the EV card and fill its height
+With one charger the section SHALL fill the card's height, with its footer (keep-on, surplus-PV chip, once-date) pinned to the bottom. With several chargers the sections SHALL be stacked in the card. Goal editing happens in the goal dropdown, so no action buttons are pinned in the card.
+
+#### Scenario: One charger
+- **WHEN** one charger is shown in a card taller than its content
+- **THEN** the footer stays at the bottom of the card
+
+#### Scenario: Several chargers
+- **WHEN** several chargers are shown
+- **THEN** their sections are stacked and divided by hairlines

@@ -27,6 +27,14 @@ import {
     type SourceTone,
 } from '../lib/powerFlowGeometry'
 import {
+    deriveForecastView,
+    fitForecastLine,
+    forecastSourceTitle,
+    shareLedBar,
+    type ForecastModuleId,
+    type ForecastView,
+} from '../lib/powerFlowForecast'
+import {
     MODULE_TYPE,
     VALUE_ICON_EM,
     VALUE_ICON_GAP_PX,
@@ -38,6 +46,17 @@ import {
 interface PowerFlowCardProps {
     data: PowerFlowData
     systemConfig?: ConfigResponse | null
+    /** VS FCST view: the solar and house modules show today's total against the forecast / daily average. */
+    forecastView?: boolean
+    /** Tapping the solar or house module toggles the forecast view. */
+    onToggleForecast?: () => void
+}
+
+/** What a solar or house module shows in the VS FCST view. */
+interface ModuleForecast {
+    view: ForecastView
+    /** Forecast source shown in the solar title (null: keep the standard title). */
+    sourceTitle: string | null
 }
 
 interface Entity {
@@ -348,6 +367,8 @@ function TelemetryModule({
     expanded,
     onInteract,
     onClose,
+    forecast,
+    onToggleForecast,
 }: {
     box: ModuleBox
     display: ModuleDisplay
@@ -360,6 +381,10 @@ function TelemetryModule({
     expanded: boolean
     onInteract?: (e: React.MouseEvent | React.KeyboardEvent) => void
     onClose?: () => void
+    /** Set while the module shows the forecast comparison (its LED bar then shows the share). */
+    forecast: ModuleForecast | null
+    /** Set on the modules that toggle the forecast view when tapped. */
+    onToggleForecast?: () => void
 }) {
     const palette = MODULE_PALETTE[display.id]
     const active = display.isActive
@@ -402,37 +427,53 @@ function TelemetryModule({
 
     // The idle battery's SoC bar is drawn softly so the charge level is readable without looking active
     const idleBatterySoc = display.id === 'battery' && !active
+    // A share bar (VS FCST) is drawn in the module colour even while the module is idle, and does not breathe
+    const shareBar = forecast != null
+    const ledAnimated = active && !shareBar
     const litColor = idleBatterySoc ? 'rgb(var(--color-pf-battery) / 0.35)' : palette.core
-    const dimColor = active ? palette.dim : 'rgb(var(--color-pf-led-idle))'
+    const dimColor = active || shareBar ? palette.dim : 'rgb(var(--color-pf-led-idle))'
+    const forecastLine = forecast ? fitForecastLine(mode, box.width, forecast.view.lines) : null
+    const titleRight = forecast?.sourceTitle ?? display.titleRight
     const markerColor = idleBatterySoc
         ? 'rgb(var(--color-pf-battery-marker) / 0.5)'
         : 'rgb(var(--color-pf-battery-marker))'
 
     const EvIcon = evView?.icon
 
+    const togglesForecast = onToggleForecast != null
+    const activate = interactive ? onInteract : togglesForecast ? onToggleForecast : undefined
+    const clickable = interactive || togglesForecast
+
     return (
         <div
             data-testid={`pf-node-${display.id}`}
             data-active={active ? 'true' : 'false'}
             data-dimmed={display.dimmed ? 'true' : 'false'}
-            role={interactive ? 'button' : undefined}
-            tabIndex={interactive ? 0 : undefined}
+            role={clickable ? 'button' : undefined}
+            tabIndex={clickable ? 0 : undefined}
             aria-expanded={interactive ? expanded : undefined}
-            aria-label={interactive ? 'Toggle EV charger details' : undefined}
-            onClick={interactive ? onInteract : undefined}
-            onKeyDown={
+            aria-pressed={!interactive && togglesForecast ? forecast != null : undefined}
+            aria-label={
                 interactive
+                    ? 'Toggle EV charger details'
+                    : togglesForecast
+                      ? `Compare ${display.id === 'solar' ? 'solar with forecast' : 'house with daily average'}`
+                      : undefined
+            }
+            onClick={clickable ? (e) => activate?.(e) : undefined}
+            onKeyDown={
+                clickable
                     ? (e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault()
-                              onInteract?.(e)
+                              activate?.(e)
                           } else if (e.key === 'Escape') {
                               onClose?.()
                           }
                       }
                     : undefined
             }
-            className={`absolute select-none font-mono ${interactive ? 'cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-ds-sm' : ''}`}
+            className={`absolute select-none font-mono ${clickable ? 'cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-ds-sm' : ''}`}
             style={{
                 left: `${box.x}px`,
                 top: `${box.y}px`,
@@ -485,7 +526,7 @@ function TelemetryModule({
                     <span style={{ color: titleSepColor }} className={sepMargin}>
                         {display.titleSep}
                     </span>
-                    <span style={{ color: titleColor }}>{display.titleRight}</span>
+                    <span style={{ color: titleColor }}>{titleRight}</span>
                 </div>
 
                 {/* Middle Metrics Row */}
@@ -583,7 +624,7 @@ function TelemetryModule({
                                 >
                                     {isHalfLit && (
                                         <div
-                                            className={`h-full ${active ? 'pf-led-lit pf-led-breathe' : ''}`}
+                                            className={`h-full ${ledAnimated ? 'pf-led-lit pf-led-breathe' : ''}`}
                                             style={{
                                                 width: `${pct}%`,
                                                 backgroundColor: litColor,
@@ -593,7 +634,7 @@ function TelemetryModule({
                                     )}
                                     {led.showMarker && (
                                         <div
-                                            className={`absolute top-0 bottom-0 w-[1.5px] ${active ? 'pf-led-marker' : ''}`}
+                                            className={`absolute top-0 bottom-0 w-[1.5px] ${ledAnimated ? 'pf-led-marker' : ''}`}
                                             style={{
                                                 left: `${pct}%`,
                                                 backgroundColor: markerColor,
@@ -607,10 +648,10 @@ function TelemetryModule({
                         return (
                             <div
                                 key={idx}
-                                className={`h-full rounded-[2px] ${isFullLit && active ? 'pf-led-lit pf-led-breathe' : ''}`}
+                                className={`h-full rounded-[2px] ${isFullLit && ledAnimated ? 'pf-led-lit pf-led-breathe' : ''}`}
                                 style={{
                                     backgroundColor: isFullLit ? litColor : dimColor,
-                                    animationDelay: isFullLit && active ? `${idx * 65}ms` : undefined,
+                                    animationDelay: isFullLit && ledAnimated ? `${idx * 65}ms` : undefined,
                                 }}
                             />
                         )
@@ -620,13 +661,16 @@ function TelemetryModule({
                 {/* Bottom Status Label */}
                 <div
                     className="text-center font-medium uppercase truncate"
+                    data-testid={forecastLine ? `pf-forecast-${display.id}` : undefined}
                     style={{
-                        fontSize: `${statusSize}px`,
+                        fontSize: `${forecastLine?.size ?? statusSize}px`,
                         lineHeight: `${statusSize + 2}px`,
                         letterSpacing: `${statusTrackingEm}em`,
                     }}
                 >
-                    {display.isGridStandby ? (
+                    {forecastLine ? (
+                        <span style={{ color: statusLeftColor }}>{forecastLine.text}</span>
+                    ) : display.isGridStandby ? (
                         <>
                             <span style={{ color: 'rgb(var(--color-pf-idle-status))' }}>[ </span>
                             <span style={{ color: 'rgb(var(--color-pf-ok))', fontWeight: 600 }}>OK</span>
@@ -651,7 +695,12 @@ function TelemetryModule({
 // MAIN COMPONENT
 // =============================================================================
 
-export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps) {
+export default function PowerFlowCard({
+    data,
+    systemConfig,
+    forecastView = false,
+    onToggleForecast,
+}: PowerFlowCardProps) {
     const uid = useId().replace(/:/g, '')
     const glowFilterId = `${uid}-pf-glow`
     const dotGlowFilterId = `${uid}-pf-dot-glow`
@@ -791,14 +840,32 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
         return map
     }, [allBoxes, data, evView, layout.mode])
 
+    // VS FCST: the solar and house modules compare today's total with the forecast / daily average
+    const forecastById = useMemo(() => {
+        const map: Partial<Record<ForecastModuleId, ModuleForecast>> = {}
+        if (!forecastView) return map
+        for (const box of allBoxes) {
+            if (box.id !== 'solar' && box.id !== 'house') continue
+            map[box.id] = {
+                view: deriveForecastView(box.id, data),
+                sourceTitle:
+                    box.id === 'solar'
+                        ? forecastSourceTitle(layout.mode, box.width, data.solar.sourceLabel, !!data.solar.sourceActive)
+                        : null,
+            }
+        }
+        return map
+    }, [forecastView, allBoxes, data, layout.mode])
+
     const ledById = useMemo(() => {
         const map: Partial<Record<ModuleId, ReturnType<typeof computeLedBar>>> = {}
         for (const box of allBoxes) {
             const id = box.id as ModuleId
-            map[id] = computeLedBar(id, data, systemConfig)
+            const forecast = id === 'solar' || id === 'house' ? forecastById[id] : undefined
+            map[id] = forecast ? shareLedBar(forecast.view.share) : computeLedBar(id, data, systemConfig)
         }
         return map
-    }, [allBoxes, data, systemConfig])
+    }, [allBoxes, data, systemConfig, forecastById])
 
     // Base inactive schematic traces along the unified central horizontal bus
     const baseBusGeometry = useMemo(() => {
@@ -999,6 +1066,8 @@ export default function PowerFlowCard({ data, systemConfig }: PowerFlowCardProps
                             expanded={isEvInteractive && showEvTooltip}
                             onInteract={isEvInteractive ? handleEvInteract : undefined}
                             onClose={isEvInteractive ? handleOutsideClick : undefined}
+                            forecast={id === 'solar' || id === 'house' ? (forecastById[id] ?? null) : null}
+                            onToggleForecast={id === 'solar' || id === 'house' ? onToggleForecast : undefined}
                         />
                     )
                 })}

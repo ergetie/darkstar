@@ -4,6 +4,7 @@ import {
     chipIsOn,
     heatTrack,
     ledCellStates,
+    ledRated,
     litCells,
     pointHeader,
     targetTickPercent,
@@ -115,5 +116,36 @@ describe('chipIsOn', () => {
         expect(chipIsOn({ cut: false, main: 'OFF' })).toBe(false)
         expect(chipIsOn({ cut: true, main: 'PAUSED' })).toBe(false)
         expect(chipIsOn({ cut: true, main: '16→10 A' })).toBe(false)
+    })
+})
+
+describe('generalised LED scale', () => {
+    it('keeps the 20-cell scale when the total is omitted or 20', () => {
+        expect(ledRated()).toBe(14)
+        expect(ledRated(20)).toBe(14)
+        expect(litCells(8, 16, 20)).toBe(litCells(8, 16))
+        expect(litCells(20, 16, 20)).toBe(litCells(20, 16))
+        expect(ledCellStates(5, 20)).toEqual(ledCellStates(5))
+        expect(targetTickPercent(90, 20)).toBe(targetTickPercent(90))
+    })
+
+    it('keeps the 70 % rated zone on a wider bar', () => {
+        expect(ledRated(40)).toBe(28)
+        expect(litCells(16, 16, 40)).toBe(28)
+        expect(litCells(8, 16, 40)).toBe(14)
+        expect(litCells(40, 16, 40)).toBe(40)
+        const states = ledCellStates(30, 40)
+        expect(states).toHaveLength(40)
+        expect(states[27]).toBe('lit')
+        expect(states[28]).toBe('lit-over')
+        expect(ledCellStates(10, 40)[28]).toBe('threshold')
+        expect(ledCellStates(10, 40)[39]).toBe('zone')
+        expect(targetTickPercent(100, 40)).toBeCloseTo(70)
+    })
+
+    it('always lights at least one overload cell on any total', () => {
+        for (const total of [20, 27, 40, 61]) {
+            expect(litCells(16.01, 16, total)).toBe(ledRated(total) + 1)
+        }
     })
 })

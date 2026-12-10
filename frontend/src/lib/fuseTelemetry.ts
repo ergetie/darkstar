@@ -11,31 +11,41 @@ export const LED_RATED = 14
 export const LED_THRESHOLD = LED_RATED
 /** The bar ends at about 142 % of the rating (the six cells above the rated range). */
 export const LED_OVERLOAD_SPAN = 0.42
-const LED_OVERLOAD_CELLS = LED_TOTAL - LED_RATED
+/** Cells of the rated zone (0..100 % of the rating) in a bar of `total` cells: 14 of 20, the same share when wider. */
+export function ledRated(total: number = LED_TOTAL): number {
+    return total === LED_TOTAL
+        ? LED_RATED
+        : Math.max(1, Math.min(total - 1, Math.round((total * LED_RATED) / LED_TOTAL)))
+}
 
-/** Number of lit cells for the current against the rating (0 for an unknown or invalid rating). */
-export function litCells(amps: number, rating: number): number {
+/**
+ * Number of lit cells for the current against the rating (0 for an unknown or invalid rating) on a bar of `total`
+ * cells. Any overload lights at least one overload cell.
+ */
+export function litCells(amps: number, rating: number, total: number = LED_TOTAL): number {
     if (!(rating > 0) || !Number.isFinite(amps) || amps <= 0) return 0
-    if (amps <= rating) return Math.round((amps / rating) * LED_RATED)
+    const rated = ledRated(total)
+    if (amps <= rating) return Math.round((amps / rating) * rated)
     const over = Math.min(1, (amps - rating) / (LED_OVERLOAD_SPAN * rating))
-    return Math.min(LED_TOTAL, LED_RATED + Math.max(1, Math.round(over * LED_OVERLOAD_CELLS)))
+    return Math.min(total, rated + Math.max(1, Math.round(over * (total - rated))))
 }
 
 export type LedCellState = 'lit' | 'lit-over' | 'off' | 'threshold' | 'zone'
 
 /** State of every cell: lit (green), lit past the rating (coral), or one of the three unlit looks. */
-export function ledCellStates(lit: number): LedCellState[] {
-    return Array.from({ length: LED_TOTAL }, (_, i) => {
-        if (i < lit) return i >= LED_THRESHOLD ? 'lit-over' : 'lit'
-        if (i === LED_THRESHOLD) return 'threshold'
-        return i > LED_THRESHOLD ? 'zone' : 'off'
+export function ledCellStates(lit: number, total: number = LED_TOTAL): LedCellState[] {
+    const threshold = ledRated(total)
+    return Array.from({ length: total }, (_, i) => {
+        if (i < lit) return i >= threshold ? 'lit-over' : 'lit'
+        if (i === threshold) return 'threshold'
+        return i > threshold ? 'zone' : 'off'
     })
 }
 
 /** Horizontal position (0..100 %) of the ramp-up target margin on the bar. */
-export function targetTickPercent(targetPercent: number): number {
+export function targetTickPercent(targetPercent: number, total: number = LED_TOTAL): number {
     const t = Math.max(0, Math.min(100, targetPercent))
-    return ((t / 100) * LED_RATED * 100) / LED_TOTAL
+    return ((t / 100) * ledRated(total) * 100) / total
 }
 
 export type HeatTrack = {

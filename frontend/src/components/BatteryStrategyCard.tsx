@@ -1,8 +1,11 @@
 import { useState, useCallback } from 'react'
-import { ArrowRight, Gauge, ShieldCheck } from 'lucide-react'
+import { ArrowRight, BatteryMedium, ShieldCheck } from 'lucide-react'
 import Card from './Card'
+import CornerFrame from './gridFinancial/CornerFrame'
+import PriceOutlookLeds from './PriceOutlookLeds'
 import { type PlannerSIndex, type PriceOutlookDay, type PriceOutlookResponse } from '../lib/api'
-import { currencyInfo, formatPrice, useCurrency } from '../lib/currency'
+import { currencyInfo, formatPrice, priceUnitLabel, useCurrency } from '../lib/currency'
+import { uiZoomOf } from '../lib/uiZoom'
 
 type PlannerMeta = {
     planned_at?: string
@@ -18,44 +21,13 @@ interface BatteryStrategyCardProps {
     batteryCycles: number | null
     priceOutlook: PriceOutlookResponse | undefined
     currentAction?: string
+    className?: string
 }
 
 interface TooltipState {
     text: string
     x: number
     y: number
-}
-
-/** Smallest bar height (percent of the plot) so the cheapest day stays visible. */
-export const SPARKLINE_MIN_BAR_PERCENT = 14
-
-/** Bar geometry for the price outlook: one height per price, scaled between a
- * visible minimum (cheapest day) and 100% (dearest day). Also positions the
- * reference-average line on the same scale. All values are percent of plot height. */
-// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
-export function computeSparklineBars(
-    prices: number[],
-    referenceAvg?: number | null,
-): {
-    minPrice: number
-    maxPrice: number
-    range: number
-    heights: number[]
-    refPercent: number | null
-} {
-    if (prices.length === 0) return { minPrice: 0, maxPrice: 0, range: 1, heights: [], refPercent: null }
-    const minPrice = Math.min(...prices)
-    const maxPrice = Math.max(...prices)
-    const range = maxPrice - minPrice || 1
-    const span = 100 - SPARKLINE_MIN_BAR_PERCENT
-    const scale = (price: number) => {
-        const pct = SPARKLINE_MIN_BAR_PERCENT + ((price - minPrice) / range) * span
-        return Math.max(SPARKLINE_MIN_BAR_PERCENT, Math.min(100, pct))
-    }
-    // All-equal prices: show mid-height bars rather than all-minimum
-    const heights = maxPrice === minPrice ? prices.map(() => 60) : prices.map(scale)
-    const refPercent = referenceAvg != null && Number.isFinite(referenceAvg) ? scale(referenceAvg) : null
-    return { minPrice, maxPrice, range, heights, refPercent }
 }
 
 /** Pure strategy-sentence logic for the SOC context line, decided from the
@@ -256,8 +228,6 @@ export function describePriceReserve(
     }
 }
 
-const SKELETON_HEIGHTS = [45, 70, 35, 60, 80, 50, 40]
-
 const ZONE_COLOR: Record<FloorZoneKey, string> = {
     min: 'var(--color-muted)',
     deficit: 'var(--color-warn)',
@@ -265,6 +235,9 @@ const ZONE_COLOR: Record<FloorZoneKey, string> = {
     price: 'var(--color-ai)',
     tradable: 'var(--color-good)',
 }
+
+/** Label style shared by the card's small uppercase captions. */
+const CAPTION = 'text-[10px] uppercase tracking-[0.14em] text-muted'
 
 export default function BatteryStrategyCard({
     soc,
@@ -274,18 +247,22 @@ export default function BatteryStrategyCard({
     batteryCycles,
     priceOutlook,
     currentAction,
+    className = '',
 }: BatteryStrategyCardProps) {
     const currency = useCurrency()
     const sIndex = plannerMeta?.s_index
     const safetyFloor = sIndex?.safety_floor
     const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
-    const showTooltip = useCallback((e: React.MouseEvent, text: string) => {
+    const showTooltip = useCallback((e: React.MouseEvent | React.FocusEvent, text: string) => {
         const rect = e.currentTarget.getBoundingClientRect()
+        // The tooltip is `fixed` inside the zoomed page area, so its coordinates are layout pixels (lib/uiZoom.ts).
+        const zoom = uiZoomOf(e.currentTarget)
         setTooltip({
             text,
-            x: rect.left + rect.width / 2,
-            y: rect.top,
+            // Keep the centred tooltip inside the viewport (the first zone sits at the card's left edge)
+            x: Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2)) / zoom,
+            y: rect.top / zoom,
         })
     }, [])
 
@@ -305,236 +282,184 @@ export default function BatteryStrategyCard({
         return start
     }
 
-    // 3.1 Pixel sparkline logic
-    const renderSparkline = () => {
-        if (!priceOutlook || !priceOutlook.days || priceOutlook.days.length === 0) {
-            return (
-                <div className="flex-1 flex flex-col gap-1" aria-busy="true" aria-label="Loading price outlook">
-                    <div className="price-sparkline price-sparkline-fill flex items-end justify-around gap-2 px-3 py-3">
-                        {SKELETON_HEIGHTS.map((h, i) => (
-                            <div
-                                key={i}
-                                className="skeleton w-full rounded-ds-sm"
-                                style={{ height: `${h}%`, animationDelay: `${i * 120}ms` }}
-                            />
-                        ))}
-                    </div>
-                    <div className="skeleton h-5 w-full rounded-ds-sm" />
-                </div>
-            )
-        }
-
-        const days = priceOutlook.days.slice(0, 7)
-        const prices = days.map((d) => d.avg_spot_p50 ?? 0)
-        const { heights, refPercent } = computeSparklineBars(prices, priceOutlook.reference_avg)
-
-        return (
-            <div className="flex-1 flex flex-col gap-1">
-                <div className="price-sparkline price-sparkline-fill">
-                    <div className="price-sparkline-plot">
-                        {refPercent != null && (
-                            <div className="price-sparkline-ref" style={{ bottom: `${refPercent}%` }} />
-                        )}
-                        <div className="price-sparkline-bars">
-                            {days.map((day, i) => {
-                                const colorClass =
-                                    {
-                                        cheap: 'bg-good',
-                                        normal: 'bg-warn',
-                                        expensive: 'bg-bad',
-                                        unknown: 'bg-muted',
-                                    }[day.level] || 'bg-muted'
-
-                                // Build tooltip with each value on separate line
-                                const tooltipText = buildPriceOutlookTooltip(day, currency)
-
-                                return (
-                                    <div
-                                        key={i}
-                                        className="price-sparkline-col"
-                                        onMouseEnter={(e) => showTooltip(e, tooltipText)}
-                                        onMouseLeave={hideTooltip}
-                                    >
-                                        <div
-                                            className={`price-sparkline-bar ${colorClass}`}
-                                            style={{ height: `${heights[i]}%` }}
-                                        />
-                                    </div>
-                                )
-                            })}
-                        </div>
-                    </div>
-                </div>
-                <div className="price-sparkline-labels text-[10px] text-muted uppercase tracking-tighter">
-                    {days.map((day, i) => (
-                        <div key={i} className="flex flex-col items-center">
-                            <span>{day.day_label.slice(0, 2)}</span>
-                            <span className="tabular-nums">
-                                {day.avg_spot_p50?.toFixed(day.avg_spot_p50 < 10 ? 1 : 0) ?? '—'}
-                            </span>
-                        </div>
-                    ))}
-                </div>
-            </div>
-        )
-    }
-
-    // 3.5 SOC context line logic - dynamic based on price outlook
-    const renderSocContext = () => {
-        const message = computeSocContextMessage({ currentAction, soc, socTarget, priceOutlook })
-        if (!message) return null
-        return <div className="text-xs text-muted">{message}</div>
-    }
+    const socContext = computeSocContextMessage({ currentAction, soc, socTarget, priceOutlook })
+    const socTone = (soc ?? 0) > 50 ? 'text-good' : (soc ?? 0) > 20 ? 'text-warn' : 'text-bad'
+    const reserveActive = reservePriceKwh > 0.01
+    const sIndexValue = sIndex?.effective_load_margin ?? sIndex?.risk_factor
+    const outlookUnit = priceUnitLabel(currency)
 
     return (
-        <Card className="p-ds-4 flex flex-col h-full bg-surface">
-            {/* Header */}
-            <div className="flex items-center gap-2 mb-ds-3">
-                <div className="p-1.5 rounded-ds-sm bg-ai/10 text-ai">
-                    <Gauge className="h-4 w-4" />
-                </div>
-                <span className="text-sm font-medium text-text">Battery & Strategy</span>
-                <span className="ml-auto text-xs text-muted tabular-nums">
-                    {batteryCycles != null ? `${batteryCycles.toFixed(1)} cycles today` : ''}
-                </span>
-            </div>
-
-            {/* SOC Section */}
-            <div className="mb-ds-4">
-                <div className="flex items-center gap-3 text-5xl font-bold leading-none tabular-nums">
-                    <span className={`${(soc ?? 0) > 50 ? 'text-good' : (soc ?? 0) > 20 ? 'text-warn' : 'text-bad'}`}>
-                        {soc?.toFixed(0) ?? '—'}%
-                    </span>
-                    <ArrowRight className="w-10 h-10 text-muted" strokeWidth={3} />
-                    <span className="text-text">{socTarget?.toFixed(0) ?? '—'}%</span>
-                </div>
-                <div className="flex items-baseline justify-between gap-2 mt-ds-2">
-                    {renderSocContext() ?? <span />}
-                    <span className="text-sm text-muted tabular-nums shrink-0">
-                        {socKwh != null ? socKwh.toFixed(1) : '—'} / {batteryCapacity?.toFixed(1) ?? '—'} kWh
-                    </span>
-                </div>
-            </div>
-
-            {/* Battery stack */}
-            {breakdown ? (
-                <div className="mb-ds-3">
-                    <div className="battery-stack">
-                        <div className="battery-stack-track">
-                            {breakdown.zones
-                                .filter((z) => z.kwh > 0.01)
-                                .map((zone) => {
-                                    const start = zoneStart(zone.key)
-                                    const fillPct =
-                                        socKwh == null ? 0 : Math.max(0, Math.min(1, (socKwh - start) / zone.kwh)) * 100
-                                    return (
-                                        <div
-                                            key={zone.key}
-                                            className="battery-stack-zone"
-                                            style={
-                                                {
-                                                    width: `${(zone.kwh / breakdown.capacityKwh) * 100}%`,
-                                                    '--zone-color': ZONE_COLOR[zone.key],
-                                                } as React.CSSProperties
-                                            }
-                                            onMouseEnter={(e) =>
-                                                showTooltip(e, `${zone.label}: ${zone.kwh.toFixed(1)} kWh`)
-                                            }
-                                            onMouseLeave={hideTooltip}
-                                        >
-                                            <div className="battery-stack-fill" style={{ width: `${fillPct}%` }} />
-                                        </div>
-                                    )
-                                })}
+        <Card className={`flex flex-col bg-surface ${className}`}>
+            <div data-testid="bat-card" className="flex min-h-0 flex-1 flex-col gap-2.5 px-4 pb-3 pt-3 font-mono">
+                {/* Header */}
+                <div className="flex min-h-6 items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-text">
+                        <div className="grid h-5 w-5 place-items-center rounded-md bg-good/10 text-good">
+                            <BatteryMedium className="h-3 w-3" />
                         </div>
-                        {targetPct != null && (
-                            <div className="battery-stack-marker bg-accent" style={{ left: `${targetPct}%` }} />
-                        )}
-                        <div
-                            className="battery-stack-marker bg-text"
-                            style={{ left: `${(breakdown.floorKwh / breakdown.capacityKwh) * 100}%` }}
-                        />
+                        <span>Battery &amp; Strategy</span>
                     </div>
-
-                    <div className="flex justify-between items-baseline mt-ds-2">
-                        <span className="text-xs text-muted uppercase tracking-wider">Held back</span>
-                        <span className="text-base font-semibold text-text tabular-nums">
-                            {breakdown.floorKwh.toFixed(1)} kWh
-                            <span className="text-xs font-normal text-muted">
-                                {' '}
-                                · {((breakdown.floorKwh / breakdown.capacityKwh) * 100).toFixed(0)}%
-                            </span>
+                    {batteryCycles != null && (
+                        <span
+                            data-testid="bat-cycles"
+                            className="rounded-sm border border-line px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider tabular-nums text-muted"
+                        >
+                            {batteryCycles.toFixed(1)} cycles today
                         </span>
+                    )}
+                </div>
+
+                {/* SoC -> target */}
+                <CornerFrame className="px-3 py-2">
+                    <div
+                        data-testid="bat-soc"
+                        className="flex items-baseline gap-2.5 text-3xl font-bold leading-none tabular-nums"
+                    >
+                        <span className={socTone}>{soc?.toFixed(0) ?? '—'}%</span>
+                        <ArrowRight className="h-5 w-5 self-center text-muted" strokeWidth={3} />
+                        <span className="text-text">{socTarget?.toFixed(0) ?? '—'}%</span>
                     </div>
-                    <div className="grid grid-cols-2 gap-x-ds-4 gap-y-1 mt-1">
-                        {breakdown.zones.map((zone) => (
-                            <div
-                                key={zone.key}
-                                className={`flex items-center gap-1.5 text-xs ${
-                                    zone.kwh > 0.01 ? 'text-text' : 'text-muted/60'
-                                } ${zone.key === 'tradable' ? 'col-span-2 pt-1 mt-0.5 border-t border-line/30' : ''}`}
+                    <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[10px] text-muted">
+                        <span data-testid="bat-context" className="min-w-0">
+                            {socContext}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                            {socKwh != null ? socKwh.toFixed(1) : '—'} / {batteryCapacity?.toFixed(1) ?? '—'} kWh
+                        </span>
+                        {/* Price reserve: a compact secondary line of the status row, wrapping with the text */}
+                        {reserve && (
+                            <span
+                                data-testid="bat-reserve"
+                                title={reserve.detail ? `${reserve.title}. ${reserve.detail}` : reserve.title}
+                                className={`flex basis-full items-start gap-1 leading-snug ${
+                                    reserveActive ? 'text-ai' : 'text-muted'
+                                }`}
                             >
-                                <span
-                                    className="battery-stack-swatch"
-                                    style={{ '--zone-color': ZONE_COLOR[zone.key] } as React.CSSProperties}
-                                />
-                                <span className="text-muted">{zone.label}</span>
-                                <span className="ml-auto tabular-nums">{zone.kwh.toFixed(1)} kWh</span>
+                                <ShieldCheck className="mt-px h-3 w-3 shrink-0" />
+                                <span className="min-w-0">
+                                    <span className={reserveActive ? 'font-medium text-text' : undefined}>
+                                        {reserve.title}
+                                    </span>
+                                    {reserve.detail && <span className="text-muted"> · {reserve.detail}</span>}
+                                </span>
+                            </span>
+                        )}
+                    </div>
+                </CornerFrame>
+
+                {/* Battery stack */}
+                {breakdown ? (
+                    <div data-testid="bat-stack">
+                        <div className="battery-stack !h-5">
+                            <div className="battery-stack-track">
+                                {breakdown.zones
+                                    .filter((z) => z.kwh > 0.01)
+                                    .map((zone) => {
+                                        const start = zoneStart(zone.key)
+                                        const fillPct =
+                                            socKwh == null
+                                                ? 0
+                                                : Math.max(0, Math.min(1, (socKwh - start) / zone.kwh)) * 100
+                                        return (
+                                            <div
+                                                key={zone.key}
+                                                data-testid={`bat-zone-${zone.key}`}
+                                                className="battery-stack-zone"
+                                                style={
+                                                    {
+                                                        width: `${(zone.kwh / breakdown.capacityKwh) * 100}%`,
+                                                        '--zone-color': ZONE_COLOR[zone.key],
+                                                    } as React.CSSProperties
+                                                }
+                                                onMouseEnter={(e) =>
+                                                    showTooltip(e, `${zone.label}: ${zone.kwh.toFixed(1)} kWh`)
+                                                }
+                                                onMouseLeave={hideTooltip}
+                                            >
+                                                <div className="battery-stack-fill" style={{ width: `${fillPct}%` }} />
+                                            </div>
+                                        )
+                                    })}
                             </div>
-                        ))}
-                    </div>
-                </div>
-            ) : (
-                <div className="skeleton h-7 w-full mb-ds-3" />
-            )}
+                            {targetPct != null && (
+                                <div className="battery-stack-marker bg-accent" style={{ left: `${targetPct}%` }} />
+                            )}
+                            <div
+                                className="battery-stack-marker bg-text"
+                                style={{ left: `${(breakdown.floorKwh / breakdown.capacityKwh) * 100}%` }}
+                            />
+                        </div>
 
-            {/* Price reserve */}
-            {reserve && (
-                <div
-                    className={`flex gap-2 mb-ds-3 p-ds-2 rounded-ds-sm ${
-                        reservePriceKwh > 0.01 ? 'bg-ai/10 text-ai' : 'bg-surface2 text-muted'
-                    }`}
-                >
-                    <ShieldCheck className="h-4 w-4 shrink-0 mt-px" />
-                    <div className="flex flex-col min-w-0">
-                        <span className={`text-xs font-medium ${reservePriceKwh > 0.01 ? 'text-text' : ''}`}>
-                            {reserve.title}
-                        </span>
-                        {reserve.detail && <span className="text-xs text-muted">{reserve.detail}</span>}
+                        <div className="mt-2 flex items-baseline justify-between">
+                            <span className={CAPTION}>Held back</span>
+                            <span className="text-xs font-bold tabular-nums text-text">
+                                {breakdown.floorKwh.toFixed(1)} kWh
+                                <span className="font-normal text-muted">
+                                    {' '}
+                                    · {((breakdown.floorKwh / breakdown.capacityKwh) * 100).toFixed(0)}%
+                                </span>
+                            </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5">
+                            {breakdown.zones.map((zone) => (
+                                <div
+                                    key={zone.key}
+                                    className={`flex items-center gap-1.5 text-[10px] ${
+                                        zone.kwh > 0.01 ? 'text-text' : 'text-muted/60'
+                                    }`}
+                                    title={`${zone.label}: ${zone.kwh.toFixed(1)} kWh`}
+                                >
+                                    <span
+                                        className="battery-stack-swatch !h-1.5 !w-1.5 shrink-0"
+                                        style={{ '--zone-color': ZONE_COLOR[zone.key] } as React.CSSProperties}
+                                    />
+                                    <span className="text-muted">{zone.label}</span>
+                                    <span className="tabular-nums">
+                                        {zone.kwh.toFixed(1)}
+                                        {zone.key === 'tradable' ? ' kWh' : ''}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
                     </div>
-                </div>
-            )}
-
-            {/* S-Index */}
-            <div className="flex items-baseline gap-2 mb-ds-3 pb-ds-3 border-b border-line/30">
-                <span className="text-xs text-muted uppercase tracking-wider">S-Index</span>
-                <span className="text-base font-semibold text-text tabular-nums">
-                    {sIndex?.effective_load_margin != null || sIndex?.risk_factor != null
-                        ? `×${(sIndex?.effective_load_margin ?? sIndex?.risk_factor ?? 1).toFixed(2)}`
-                        : '—'}
-                </span>
-                {sIndex?.avg_deficit != null && (
-                    <span className="ml-auto text-xs text-muted tabular-nums truncate">
-                        base {sIndex.base_factor?.toFixed(2) ?? '1.00'} · deficit +
-                        {sIndex.avg_deficit?.toFixed(2) ?? '0.00'} · cold +
-                        {sIndex.temp_adjustment?.toFixed(2) ?? '0.00'}
-                    </span>
+                ) : (
+                    <div className="skeleton h-12 w-full" />
                 )}
-            </div>
 
-            {/* Price Sparkline Section: grows into the remaining card height */}
-            <div className="flex-1 flex flex-col min-h-[140px]">
-                <div className="flex justify-between items-center mb-1">
-                    <span className="text-xs text-muted uppercase tracking-wider">7-Day Price Outlook</span>
-                    {/* Removed "ref X¢" text - user requested removal */}
+                {/* Price outlook: dot-matrix chart on the standard LED grid */}
+                <PriceOutlookLeds
+                    days={priceOutlook?.days?.length ? priceOutlook.days : null}
+                    referenceAvg={priceOutlook?.reference_avg}
+                    caption="7-day price outlook"
+                    unit={outlookUnit}
+                    tooltipFor={(day) => buildPriceOutlookTooltip(day, currency)}
+                    onShowTooltip={showTooltip}
+                    onHideTooltip={hideTooltip}
+                />
+
+                {/* S-Index footer, pinned to the bottom */}
+                <div
+                    data-testid="bat-sindex"
+                    className="mt-auto flex min-h-6 shrink-0 items-baseline gap-2 border-t border-line pt-2"
+                >
+                    <span className={CAPTION}>S-Index</span>
+                    <span className="text-xs font-bold tabular-nums text-text">
+                        {sIndexValue != null ? `×${sIndexValue.toFixed(2)}` : '—'}
+                    </span>
+                    {sIndex?.avg_deficit != null && (
+                        <span className="ml-auto truncate text-[10px] tabular-nums text-muted">
+                            base {sIndex.base_factor?.toFixed(2) ?? '1.00'} · deficit +
+                            {sIndex.avg_deficit?.toFixed(2) ?? '0.00'} · cold +
+                            {sIndex.temp_adjustment?.toFixed(2) ?? '0.00'}
+                        </span>
+                    )}
                 </div>
-                {renderSparkline()}
             </div>
 
             {/* React-based Tooltip */}
             {tooltip && (
                 <div
-                    className="fixed z-[9999] -translate-x-1/2 -translate-y-full px-2 py-1 bg-text text-canvas text-[10px] rounded-ds-sm whitespace-pre-line text-left"
+                    className="fixed z-[9999] -translate-x-1/2 -translate-y-full whitespace-pre-line rounded-ds-sm bg-text px-2 py-1 text-left text-[10px] text-canvas"
                     style={{ left: tooltip.x, top: tooltip.y }}
                 >
                     {tooltip.text}

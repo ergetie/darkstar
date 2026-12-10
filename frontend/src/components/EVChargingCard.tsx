@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useId } from 'react'
-import { Link } from 'react-router-dom'
-import { AlertTriangle, Clock, PlugZap, RotateCw, Sun, Trash2, Loader2, Save, Zap } from 'lucide-react'
+import { useState } from 'react'
+import { AlertTriangle, Loader2, PlugZap, Sun, Zap } from 'lucide-react'
 import {
     Api,
     EVChargerState,
@@ -10,37 +9,31 @@ import {
 } from '../lib/api'
 import { useSocket } from '../lib/hooks'
 import { useToast } from '../lib/useToast'
-import Switch from './ui/Switch'
+import {
+    defaultGoal,
+    goalFromCharger,
+    parseLocalISODate,
+    repeatLabel,
+    scheduleBody,
+    toLocalISODate,
+    withFutureDeadline,
+    type EvGoal,
+} from '../lib/evGoal'
+import { powerFlowPadX } from '../lib/powerFlowGeometry'
+import { useElementWidth } from '../lib/useElementWidth'
+import { useLedAlignedGrid } from '../lib/useLedAlignedGrid'
+import CornerFrame from './gridFinancial/CornerFrame'
+import EvGoalMenu from './evCard/EvGoalMenu'
+import EvHeader, { EvChip, type ChipTone } from './evCard/EvHeader'
+import EvTargetBar from './evCard/EvTargetBar'
+
+// The date helpers live in lib/evGoal; re-exported for their existing importers.
+// eslint-disable-next-line react-refresh/only-export-components -- pure helpers, tested directly
+export { parseLocalISODate, toLocalISODate, tomorrowLocalISODate } from '../lib/evGoal'
 
 type ExcessPvPriorityEntry = NonNullable<
     NonNullable<NonNullable<ConfigResponse['executor']>['excess_pv']>['priority']
 >[number]
-
-/** Format a Date as a local (not UTC) YYYY-MM-DD string — never use
- * toISOString().slice(0, 10) for calendar logic, it shifts across midnight
- * in timezones behind/ahead of UTC. */
-// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
-export function toLocalISODate(d: Date): string {
-    const year = d.getFullYear()
-    const month = String(d.getMonth() + 1).padStart(2, '0')
-    const day = String(d.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
-}
-
-/** Parse a YYYY-MM-DD string as a local date — never use `new Date("YYYY-MM-DD")`
- * for calendar logic, it parses as UTC midnight and can shift a day in local time. */
-// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
-export function parseLocalISODate(dateStr: string): Date {
-    const [year, month, day] = dateStr.split('-').map(Number)
-    return new Date(year, (month || 1) - 1, day || 1)
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
-export function tomorrowLocalISODate(): string {
-    const tomorrow = new Date()
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    return toLocalISODate(tomorrow)
-}
 
 const EV_BALANCER_STATE_LABELS: Record<string, string> = {
     throttling: 'Throttling by Load Balancer',
@@ -51,7 +44,7 @@ const EV_BALANCER_STATE_LABELS: Record<string, string> = {
 const EV_BALANCER_STATE_COLORS: Record<string, string> = {
     throttling: 'bg-warn/10 text-warn border border-warn/30',
     paused: 'bg-water/10 text-water border border-water/30',
-    stale_fallback: 'bg-rose-500/10 text-rose-400 border border-rose-500/20',
+    stale_fallback: 'bg-bad/10 text-bad border border-bad/30',
 }
 
 /** Progress towards the charge goal, 0-100, or null when it cannot be known.
@@ -141,7 +134,7 @@ export function deriveChargerStatus(
         statusColor = 'bg-warn/10 text-warn border border-warn/20'
     } else if (charger.status === 'behind') {
         statusText = 'Behind'
-        statusColor = 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+        statusColor = 'bg-bad/10 text-bad border border-bad/30'
     } else if (charger.status === 'complete') {
         statusText = 'Complete'
         statusColor = 'bg-good/15 text-good border border-good/40'
@@ -176,71 +169,96 @@ export function formatLocalTime(iso: string | null | undefined): string | null {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
+/** Chip tone matching deriveChargerStatus: a load-balancer fail-safe state wins over the charger's own status. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
+export function deriveChargerTone(charger: EVChargerState, balancerEv: LoadBalancerEvStatus | undefined): ChipTone {
+    switch (balancerEv?.state) {
+        case 'throttling':
+            return 'warn'
+        case 'paused':
+            return 'water'
+        case 'stale_fallback':
+            return 'bad'
+    }
+    switch (charger.status) {
+        case 'on_track':
+        case 'complete':
+            return 'good'
+        case 'at_risk':
+        case 'soc_unavailable':
+            return 'warn'
+        case 'behind':
+            return 'bad'
+        default:
+            return 'muted'
+    }
+}
+
+/** State of charge in percent for the LED bar: the SoC, or without a SoC sensor the delivered share of the goal. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
+export function litPercentOf(charger: EVChargerState): number {
+    const soc = charger.soc_percent
+    if (soc != null) return soc
+    const progress = computeProgressPercent(charger)
+    const target = charger.target_soc_percent
+    if (progress == null || target == null) return 0
+    return (progress / 100) * target
+}
+
+/** Lit LED cells of a 20-cell bar (5 % each): the SoC, or without a SoC sensor the delivered share of the goal. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, tested directly
+export function litCellCount(charger: EVChargerState): number {
+    const soc = charger.soc_percent
+    if (soc != null) return Math.max(0, Math.min(20, Math.round(soc / 5)))
+    const progress = computeProgressPercent(charger)
+    const target = charger.target_soc_percent
+    if (progress == null || target == null) return 0
+    return Math.max(0, Math.min(20, Math.floor(((progress / 100) * target) / 5)))
+}
+
+const BANNER = 'rounded-lg border px-2 py-1 text-[10px]'
+
 export default function EVChargingCard({
     charger,
     config,
     loadBalancing,
     onRefresh,
-    fill = false,
+    title,
 }: {
-    fill?: boolean
     charger: EVChargerState
     config: ConfigResponse | null
     loadBalancing: LoadBalancerStatusResponse | null
     onRefresh: () => Promise<void>
+    /** Header title; the charger's name when several chargers share the card. */
+    title?: string
 }) {
     const { toast } = useToast()
+    const [measure, width] = useElementWidth<HTMLElement>()
+    const padX = powerFlowPadX(width)
 
-    // View-vs-edit mode is derived from the current charger prop every
-    // render — never a one-shot init — so a goal cleared server-side (by
-    // another client, HA, or this component) always shows the no-goal
-    // (create) form, never a phantom stale goal. `manualEdit` only tracks
-    // the user explicitly opening the form to edit an EXISTING goal.
+    // The goal always comes from the charger prop, so a goal cleared server-side (another client, HA, this
+    // card) never leaves a phantom goal behind. Local state only covers the gesture in flight.
     const hasGoal = charger.target_soc_percent !== null
-    const [manualEdit, setManualEdit] = useState(false)
-    const isEditing = !hasGoal || manualEdit
-    const formId = useId()
-
-    const [submitting, setSubmitting] = useState(false)
-    const [formError, setFormError] = useState<string | null>(null)
-    // True while a save's refetch is in flight — the reset-from-props effect
-    // is skipped during this window so the just-submitted values stay
-    // displayed instead of flashing back to the (momentarily stale) props.
-    const [pendingRefresh, setPendingRefresh] = useState(false)
-
-    // Form states
-    const [targetSoc, setTargetSoc] = useState<number>(charger.target_soc_percent ?? 80)
-    const [readyBy, setReadyBy] = useState<string>(charger.ready_by ?? '07:00')
-    const [repeat, setRepeat] = useState<string>(charger.repeat ?? 'daily')
-    const [readyByDate, setReadyByDate] = useState<string>(charger.ready_by_date ?? tomorrowLocalISODate())
-    const [nDays, setNDays] = useState<number>(charger.n_days ?? 2)
-    const [keepOn, setKeepOn] = useState<boolean>(charger.keep_on_after_target ?? false)
-
-    // Reset form states if charger changes externally (e.g. from HA socket sync).
-    // Every field resets unconditionally from props (including to its default
-    // when the server value is null) — a stale local value must never survive
-    // a server-side change just because it happened to be falsy.
-    useEffect(() => {
-        if (!isEditing && !pendingRefresh) {
-            // eslint-disable-next-line react-hooks/set-state-in-effect -- must re-run when pendingRefresh clears to avoid optimistic-save flash-back; render-derivation can't express that
-            setTargetSoc(charger.target_soc_percent ?? 80)
-            setReadyBy(charger.ready_by ?? '07:00')
-            setRepeat(charger.repeat ?? 'daily')
-            setReadyByDate(charger.ready_by_date ?? tomorrowLocalISODate())
-            setNDays(charger.n_days ?? 2)
-            setKeepOn(charger.keep_on_after_target ?? false)
-        }
-    }, [charger, isEditing, pendingRefresh])
+    const goal: EvGoal = goalFromCharger(charger)
+    const [saving, setSaving] = useState(false)
+    const [saveError, setSaveError] = useState<string | null>(null)
+    // Target of the save in flight: stays on the bar until the refetch lands, so it never flashes back.
+    const [savingTarget, setSavingTarget] = useState<number | null>(null)
+    // Target while the bar is being dragged or stepped (not saved yet).
+    const [previewTarget, setPreviewTarget] = useState<number | null>(null)
+    const [ledFrameRef, ledFrameStyle] = useLedAlignedGrid<HTMLDivElement>()
+    const displayTarget = previewTarget ?? savingTarget ?? charger.target_soc_percent
 
     // Load balancer check — states mirror LoadBalancerStatusCard's per-EV
     // states exactly: idle (no override), throttling, paused, stale_fallback.
     const balancerEv = loadBalancing?.ev?.find((e: LoadBalancerEvStatus) => e.charger_id === charger.id)
 
-    // Surplus absorption check
-    const excessPv = config?.executor?.excess_pv?.priority ?? []
-    const isSurplusPriority = excessPv.some(
-        (entry: ExcessPvPriorityEntry) => entry.type === 'ev' && entry.charger_id === charger.id,
-    )
+    // Surplus absorption check (null until the config is loaded)
+    const surplus: boolean | null = config
+        ? (config.executor?.excess_pv?.priority ?? []).some(
+              (entry: ExcessPvPriorityEntry) => entry.type === 'ev' && entry.charger_id === charger.id,
+          )
+        : null
 
     // Re-plan feedback (ev-dashboard-card): while the server reports
     // plan_pending the previous plan's numbers are hidden. A planner_error
@@ -264,31 +282,22 @@ export default function EVChargingCard({
     const plannedStart = formatLocalTime(charger.planned_start)
     const awaitingPlugIn = charger.assumed_plugged === true && !planPending
 
-    const handleSave = async (e: React.FormEvent) => {
-        e.preventDefault()
-        setSubmitting(true)
-        setFormError(null)
-        setPendingRefresh(true)
-
+    // Every save sends the whole goal (a target needs ready_by and repeat) and triggers a replan.
+    const saveGoal = async (next: EvGoal) => {
+        setSaving(true)
+        setSaveError(null)
+        setSavingTarget(next.target)
         try {
-            await Api.ev.setSchedule(charger.id, {
-                target_soc_percent: targetSoc,
-                ready_by: readyBy,
-                repeat: repeat,
-                ready_by_date: repeat === 'none' ? readyByDate : null,
-                n_days: repeat === 'every_n_days' ? nDays : null,
-                keep_on_after_target: keepOn,
-            })
+            await Api.ev.setSchedule(charger.id, scheduleBody(next))
             toast({ message: `Goal saved for ${charger.name}`, variant: 'success' })
-            setManualEdit(false)
             await onRefresh()
         } catch (err: unknown) {
             console.error(err)
-            setFormError(err instanceof Error ? err.message : 'Failed to save goal')
+            setSaveError(err instanceof Error ? err.message : 'Failed to save goal')
             toast({ message: 'Failed to save goal', variant: 'error' })
         } finally {
-            setSubmitting(false)
-            setPendingRefresh(false)
+            setSaving(false)
+            setSavingTarget(null)
         }
     }
 
@@ -309,79 +318,80 @@ export default function EVChargingCard({
 
     const handleClear = async () => {
         if (!window.confirm(`Are you sure you want to clear the goal for ${charger.name}?`)) return
-        setSubmitting(true)
+        setSaving(true)
+        setSaveError(null)
         try {
-            await Api.ev.setSchedule(charger.id, {
-                target_soc_percent: null,
-            })
+            await Api.ev.setSchedule(charger.id, { target_soc_percent: null })
             toast({ message: `Goal cleared for ${charger.name}`, variant: 'success' })
             await onRefresh()
         } catch (err: unknown) {
             console.error(err)
+            setSaveError(err instanceof Error ? err.message : 'Failed to clear goal')
             toast({ message: 'Failed to clear goal', variant: 'error' })
         } finally {
-            setSubmitting(false)
+            setSaving(false)
         }
     }
 
-    // Progress math
     const progressPercent = computeProgressPercent(charger)
     const progressText = describeProgress(charger)
-    const { statusText, statusColor } = deriveChargerStatus(charger, balancerEv)
+    const { statusText } = deriveChargerStatus(charger, balancerEv)
+    const statusTone = deriveChargerTone(charger, balancerEv)
     const shortfallText = describeShortfall(charger)
     const socUnavailableText = describeSocUnavailable(charger)
+    const socDim = charger.soc_status === 'stale' || charger.status === 'soc_unavailable'
+
+    const showSurplusChip = hasGoal && charger.type === 'current' && surplus !== null
+
+    const chips = (
+        <>
+            {charger.source === 'ha' && <EvChip tone="water" label="HA-Driven" />}
+            {saving ? (
+                <EvChip tone="accent" label="Saving…" icon={<Loader2 className="h-2.5 w-2.5 animate-spin" />} />
+            ) : planPending ? (
+                <EvChip
+                    tone="accent"
+                    label="RE-PLANNING…"
+                    testId="ev-replanning"
+                    icon={<Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                />
+            ) : hasGoal ? (
+                <EvChip tone={statusTone} label={statusText} />
+            ) : (
+                <EvChip tone="muted" label="No goal" />
+            )}
+        </>
+    )
+
+    const dayKey = toLocalISODate(new Date())
 
     return (
-        <div
-            className={`bg-surface2/30 rounded-xl p-3 border border-line/10 relative overflow-hidden transition-all duration-300 flex flex-col ${
-                fill ? 'flex-1' : ''
-            }`}
+        <section
+            ref={measure}
+            aria-label={`EV charger ${charger.name}`}
+            data-testid={`ev-charger-${charger.id}`}
+            className={`flex min-h-0 flex-col gap-2.5 pb-3 pt-3 font-mono ${title === undefined ? 'flex-1' : ''}`}
+            style={{ paddingLeft: padX, paddingRight: padX }}
         >
-            {/* Charger Info Header */}
-            <div className="flex items-center justify-between mb-3">
-                <div>
-                    <h4 className="text-xs font-semibold text-text">{charger.name}</h4>
-                    <p className="text-[10px] text-muted flex items-center gap-1">
-                        <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                                charger.unreachable ? 'bg-warn' : charger.plugged_in ? 'bg-good' : 'bg-muted'
-                            }`}
-                        />
-                        {charger.unreachable ? 'Charger unreachable' : charger.plugged_in ? 'Plugged' : 'Away'}
-                        {charger.soc_percent !== null && ` · ${charger.soc_percent}% SoC`}
-                        {charger.power_kw !== null && charger.power_kw > 0.05 && ` · ${charger.power_kw.toFixed(1)} kW`}
-                    </p>
-                </div>
-                {!isEditing && (
-                    <div className="flex items-center gap-1.5">
-                        {charger.source === 'ha' && (
-                            <span className="text-[9px] px-2 py-0.5 rounded-full font-semibold bg-water/10 text-water border border-water/30 uppercase">
-                                HA-Driven
-                            </span>
-                        )}
-                        {planPending ? (
-                            <span
-                                className="text-[9px] px-2 py-0.5 rounded-full font-semibold bg-accent/10 text-accent border border-accent/20 flex items-center gap-1"
-                                data-testid="ev-replanning"
-                                role="status"
-                            >
-                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                RE-PLANNING…
-                            </span>
-                        ) : (
-                            <span className={`text-[9px] px-2 py-0.5 rounded-full font-semibold ${statusColor}`}>
-                                {statusText.toUpperCase()}
-                            </span>
-                        )}
-                    </div>
-                )}
-            </div>
+            <EvHeader title={title ?? 'EV Charging'}>{chips}</EvHeader>
 
-            {/* Scrollable body: header above and action footer below stay visible */}
-            <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar" data-testid="ev-card-body">
+            <p className="flex items-center gap-1 text-[10px] text-muted" data-testid="ev-charger-info">
+                <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        charger.unreachable ? 'bg-warn' : charger.plugged_in ? 'bg-good' : 'bg-muted'
+                    }`}
+                />
+                <span className="min-w-0 truncate">
+                    {title === undefined && `${charger.name} · `}
+                    {charger.unreachable ? 'Charger unreachable' : charger.plugged_in ? 'Plugged' : 'Away'}
+                    {charger.power_kw !== null && charger.power_kw > 0.05 && ` · ${charger.power_kw.toFixed(1)} kW`}
+                </span>
+            </p>
+
+            <div className="flex flex-col gap-2" data-testid="ev-card-body">
                 {charger.manual_charge && (
                     <div
-                        className="flex items-center justify-between text-[10px] text-ai bg-ai/10 border border-ai/20 rounded-lg px-2 py-1 mb-3"
+                        className={`${BANNER} flex items-center justify-between border-ai/20 bg-ai/10 text-ai`}
                         data-testid="ev-manual-charge"
                     >
                         <span className="flex items-center gap-1 font-medium">
@@ -402,7 +412,7 @@ export default function EVChargingCard({
 
                 {charger.disabled_reason && (
                     <p
-                        className="text-[10px] text-warn bg-warn/10 border border-warn/20 rounded-lg px-2 py-1 mb-3"
+                        className={`${BANNER} border-warn/20 bg-warn/10 text-warn`}
                         data-testid="ev-disabled-reason"
                         role="status"
                     >
@@ -410,32 +420,32 @@ export default function EVChargingCard({
                     </p>
                 )}
 
-                {!isEditing && replanFailed && (
+                {replanFailed && (
                     <p
-                        className="text-[10px] text-warn bg-warn/10 border border-warn/20 rounded-lg px-2 py-1 mb-3 flex items-center gap-1"
+                        className={`${BANNER} flex items-center gap-1 border-warn/20 bg-warn/10 text-warn`}
                         data-testid="ev-replan-failed"
                         role="status"
                     >
-                        <AlertTriangle className="h-3 w-3" />
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
                         Re-plan failed — showing last plan
                     </p>
                 )}
 
-                {!isEditing && awaitingPlugIn && (
+                {awaitingPlugIn && (
                     <p
-                        className="text-[10px] text-accent bg-accent/10 border border-accent/20 rounded-lg px-2 py-1 mb-3 flex items-center gap-1"
+                        className={`${BANNER} flex items-center gap-1 border-accent/20 bg-accent/10 text-accent-ink`}
                         data-testid="ev-awaiting-plug-in"
                     >
-                        <PlugZap className="h-3 w-3" />
+                        <PlugZap className="h-3 w-3 shrink-0" />
                         {plannedStart
                             ? `Planned from ${plannedStart} — plug in the car. No effect on the house battery while away.`
                             : 'Charging planned — plug in the car. No effect on the house battery while away.'}
                     </p>
                 )}
 
-                {!isEditing && !planPending && socUnavailableText && (
+                {!planPending && socUnavailableText && (
                     <p
-                        className="text-[10px] text-warn bg-warn/10 border border-warn/20 rounded-lg px-2 py-1 mb-3"
+                        className={`${BANNER} border-warn/20 bg-warn/10 text-warn`}
                         data-testid="ev-soc-unavailable"
                         role="status"
                     >
@@ -443,299 +453,177 @@ export default function EVChargingCard({
                     </p>
                 )}
 
-                {!isEditing && !planPending && shortfallText && (
-                    <p
-                        className="text-[10px] text-warn bg-warn/10 border border-warn/20 rounded-lg px-2 py-1 mb-3"
-                        data-testid="ev-shortfall"
-                    >
+                {!planPending && shortfallText && (
+                    <p className={`${BANNER} border-warn/20 bg-warn/10 text-warn`} data-testid="ev-shortfall">
                         {shortfallText}
                     </p>
                 )}
 
-                {isEditing ? (
-                    /* Configure Schedule Form */
-                    <form id={formId} onSubmit={handleSave} className="space-y-3 pt-1">
-                        {formError && (
-                            <div className="text-[10px] text-bad bg-bad/10 p-2 rounded-lg border border-bad/20">
-                                {formError}
-                            </div>
-                        )}
+                {saveError && (
+                    <p
+                        className={`${BANNER} border-bad/20 bg-bad/10 text-bad`}
+                        data-testid="ev-save-error"
+                        role="alert"
+                    >
+                        {saveError}
+                    </p>
+                )}
 
-                        {/* Target SoC Slider */}
-                        <div>
-                            <div className="flex justify-between text-[10px] font-medium mb-1">
-                                <span className="text-text">Target SoC</span>
-                                <span className="text-accent">{targetSoc}%</span>
-                            </div>
-                            <input
-                                type="range"
-                                min="10"
-                                max="100"
-                                step="5"
-                                value={targetSoc}
-                                onChange={(e) => setTargetSoc(parseInt(e.target.value))}
-                                className="w-full accent-accent h-1 bg-surface-elevated rounded-lg cursor-pointer"
-                            />
-                        </div>
-
-                        {/* Time & Repeat inputs in grid */}
-                        <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <label className="block text-[9px] text-muted mb-1 font-medium">Ready By</label>
-                                <input
-                                    type="time"
-                                    value={readyBy}
-                                    onChange={(e) => setReadyBy(e.target.value)}
-                                    className="w-full bg-surface-elevated border border-line/20 rounded px-2 py-1 text-xs text-text focus:outline-none focus:border-accent"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-[9px] text-muted mb-1 font-medium">Repeat</label>
-                                <select
-                                    value={repeat}
-                                    onChange={(e) => setRepeat(e.target.value)}
-                                    className="w-full bg-surface-elevated border border-line/20 rounded px-2 py-1 text-xs text-text focus:outline-none focus:border-accent"
-                                >
-                                    <option value="none">Once</option>
-                                    <option value="daily">Daily</option>
-                                    <option value="weekdays">Weekdays</option>
-                                    <option value="weekends">Weekends</option>
-                                    <option value="every_n_days">Every N Days</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        {/* Conditional Repeat Settings */}
-                        {repeat === 'none' && (
-                            <div>
-                                <label className="block text-[9px] text-muted mb-1 font-medium">Date</label>
-                                <input
-                                    type="date"
-                                    value={readyByDate}
-                                    onChange={(e) => setReadyByDate(e.target.value)}
-                                    className="w-full bg-surface-elevated border border-line/20 rounded px-2 py-1 text-xs text-text focus:outline-none focus:border-accent"
-                                />
-                            </div>
-                        )}
-
-                        {repeat === 'every_n_days' && (
-                            <div>
-                                <label className="block text-[9px] text-muted mb-1 font-medium">Interval (Days)</label>
-                                <input
-                                    type="number"
-                                    min="2"
-                                    max="7"
-                                    value={nDays}
-                                    onChange={(e) => setNDays(parseInt(e.target.value) || 2)}
-                                    className="w-full bg-surface-elevated border border-line/20 rounded px-2 py-1 text-xs text-text focus:outline-none focus:border-accent"
-                                />
-                            </div>
-                        )}
-
-                        {/* Keep charger on after target — works at any target SoC */}
-                        <div className="flex items-center gap-2 pt-1" data-testid="ev-keep-on-toggle">
-                            <Switch checked={keepOn} onCheckedChange={(checked) => setKeepOn(checked)} />
-                            <span className="text-[10px] text-text font-normal">
-                                Keep charger enabled after target SoC is met
-                            </span>
-                        </div>
-                    </form>
-                ) : (
-                    /* Viewing Active Goal */
-                    <div className="flex flex-col gap-3">
-                        {planPending ? (
-                            <p className="text-[10px] text-muted italic" data-testid="ev-replanning-note">
-                                Updating the plan for this goal…
-                            </p>
-                        ) : (
-                            <div
-                                className={`space-y-3 ${replanFailed ? 'opacity-60' : ''}`}
-                                data-testid="ev-plan-values"
+                <CornerFrame className="px-2.5 py-2" grid frameRef={ledFrameRef} style={ledFrameStyle}>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="flex items-baseline gap-1.5 whitespace-nowrap" data-testid="ev-readout">
+                            <span
+                                className={`text-lg font-bold leading-none ${socDim ? 'text-muted' : 'text-[rgb(var(--color-pf-ev))]'}`}
+                                data-testid="ev-soc"
                             >
-                                {/* Visual Progress Bar (SoC / target SoC, or delivered / required kWh without SoC) */}
-                                {progressPercent !== null && (
-                                    <div className="space-y-1" data-testid="ev-progress">
-                                        <div className="flex justify-between text-[9px] text-muted font-medium">
-                                            <span>{progressText ?? 'Progress'}</span>
-                                            <span>{progressPercent}%</span>
-                                        </div>
-                                        <div className="h-1.5 w-full bg-line/20 rounded-full relative overflow-hidden">
-                                            <div
-                                                className={`h-full bg-ev rounded-full ${progressPercent < 100 ? 'animate-pulse' : ''}`}
-                                                style={{ width: `${progressPercent}%` }}
-                                            />
-                                        </div>
-                                    </div>
-                                )}
+                                {charger.soc_percent != null ? `${Math.round(charger.soc_percent)}%` : '—'}
+                            </span>
+                            <span className="text-xs text-muted" aria-hidden>
+                                →
+                            </span>
+                            <span className="text-lg font-bold leading-none text-text" data-testid="ev-target">
+                                {displayTarget != null ? `${displayTarget}%` : '—'}
+                            </span>
+                            {!planPending && progressPercent !== null && (
+                                <span className="text-[9px] font-normal text-muted" data-testid="ev-progress">
+                                    {charger.soc_percent != null && charger.target_soc_percent != null
+                                        ? `${progressPercent}% of goal`
+                                        : `${progressText ?? 'Progress'} · ${progressPercent}% of goal`}
+                                </span>
+                            )}
+                        </span>
+                        <EvGoalMenu
+                            goal={goal}
+                            hasGoal={hasGoal}
+                            chargerType={charger.type}
+                            surplus={surplus}
+                            target={displayTarget}
+                            saving={saving}
+                            onSave={saveGoal}
+                            onClear={handleClear}
+                        />
+                    </div>
 
-                                {/* Quota schedule summary */}
-                                {charger.delivered_kwh !== null && charger.required_kwh !== null && (
-                                    <div className="flex justify-between text-[10px] bg-surface-elevated p-2 rounded-lg border border-line/10">
-                                        <div>
-                                            <span className="text-muted text-[9px] block">Delivered Today</span>
-                                            <span className="font-semibold text-text">
-                                                {(charger.delivered_kwh ?? 0).toFixed(1)} kWh
-                                            </span>
-                                        </div>
-                                        <div className="text-right">
-                                            <span className="text-muted text-[9px] block">Remaining Need</span>
-                                            <span className="font-semibold text-accent">
-                                                {charger.remaining_kwh !== null
-                                                    ? `${(charger.remaining_kwh ?? 0).toFixed(1)} kWh`
-                                                    : '—'}
-                                            </span>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        )}
+                    <EvTargetBar
+                        value={savingTarget ?? charger.target_soc_percent}
+                        lit={litCellCount(charger)}
+                        litPercent={litPercentOf(charger)}
+                        dim={socDim}
+                        disabled={saving}
+                        label={`Target charge level for ${charger.name}`}
+                        onPreview={setPreviewTarget}
+                        onCommit={(target) =>
+                            saveGoal(hasGoal ? withFutureDeadline({ ...goal, target }) : defaultGoal(target))
+                        }
+                    />
 
-                        {/* Schedule and Repeat Info */}
-                        <div className="flex flex-wrap gap-x-3 gap-y-1.5 text-[10px] text-muted font-medium pt-1">
-                            <div className="flex items-center gap-1">
-                                <Clock className="h-3 w-3 text-accent" />
-                                <span>{readyBy}</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <RotateCw className="h-3 w-3 text-accent" />
-                                <span className="capitalize">
-                                    {repeat === 'every_n_days'
-                                        ? `Every ${nDays} Days`
-                                        : repeat === 'none'
-                                          ? `Once (${readyByDate})`
-                                          : repeat}
+                    {(planPending || progressPercent === null) && (
+                        <p className="mt-1 text-[9px] text-muted">
+                            {hasGoal ? 'Drag to change the target' : 'Drag the bar to set a target'}
+                        </p>
+                    )}
+                </CornerFrame>
+
+                {planPending ? (
+                    <p className="text-[10px] italic text-muted" data-testid="ev-replanning-note">
+                        Updating the plan for this goal…
+                    </p>
+                ) : (
+                    charger.delivered_kwh !== null &&
+                    charger.required_kwh !== null && (
+                        <div
+                            className={`flex items-baseline justify-between gap-2 text-[10px] ${replanFailed ? 'opacity-60' : ''}`}
+                            data-testid="ev-plan-values"
+                        >
+                            <div className="flex items-baseline gap-1.5">
+                                <span className="text-[9px] uppercase tracking-wider text-muted">Delivered Today</span>
+                                <span className="font-semibold text-text">
+                                    {(charger.delivered_kwh ?? 0).toFixed(1)} kWh
                                 </span>
                             </div>
-                            {keepOn && (
-                                <div className="flex items-center gap-1 text-good">
-                                    <span className="h-1 w-1 rounded-full bg-good" />
-                                    <span>Keep enabled</span>
-                                </div>
-                            )}
+                            <div className="flex items-baseline gap-1.5">
+                                <span className="text-[9px] uppercase tracking-wider text-muted">Remaining Need</span>
+                                <span className="font-semibold text-accent-ink">
+                                    {charger.remaining_kwh !== null
+                                        ? `${(charger.remaining_kwh ?? 0).toFixed(1)} kWh`
+                                        : '—'}
+                                </span>
+                            </div>
                         </div>
+                    )
+                )}
 
-                        {/* Planned per-day estimate (known vs forecast-based) */}
-                        {!planPending && charger.planned_by_day && charger.planned_by_day.length > 0 && (
-                            <div className={`pt-1 border-t border-line/10 ${replanFailed ? 'opacity-60' : ''}`}>
-                                <div className="text-[9px] text-muted font-medium mb-1">
-                                    Planned per day{replanFailed && ' (last plan)'}
-                                </div>
-                                <div className="flex gap-2 overflow-x-auto pb-0.5 custom-scrollbar">
-                                    {charger.planned_by_day.map((day) => {
-                                        const d = parseLocalISODate(day.date)
-                                        const dayName = d.toLocaleDateString([], { weekday: 'short' })
-                                        const isToday = day.date === toLocalISODate(new Date())
-                                        const estimated = day.basis === 'estimated'
-                                        return (
-                                            <div
-                                                key={day.date}
-                                                data-testid={`planned-day-${day.date}`}
-                                                data-basis={day.basis}
-                                                title={
-                                                    estimated
-                                                        ? 'Estimate based on forecast prices — updates as prices are published'
-                                                        : 'Planned on published prices'
-                                                }
-                                                className={`p-1.5 rounded-lg border text-center min-w-[45px] ${
-                                                    isToday
-                                                        ? 'bg-accent/10 border-accent/30 text-accent'
-                                                        : 'bg-surface-elevated border-line/20 text-muted'
-                                                } ${estimated ? 'opacity-60 border-dashed' : ''}`}
-                                            >
-                                                <span className="text-[8px] uppercase block font-semibold">
-                                                    {dayName}
-                                                </span>
-                                                <span className="text-[10px] font-mono font-bold block">
-                                                    {day.kwh.toFixed(1)}
-                                                </span>
-                                                {estimated && <span className="text-[8px] block italic">est.</span>}
-                                            </div>
-                                        )
-                                    })}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Surplus PV Hint (Decision 7) */}
-                        {charger.type === 'current' ? (
-                            isSurplusPriority ? (
-                                <div className="text-[9px] text-good bg-good/10 p-2 rounded-lg border border-good/30 flex items-center gap-1">
-                                    <Sun className="h-3 w-3 animate-spin-slow" />
-                                    <span>Charges from surplus PV when available</span>
-                                </div>
-                            ) : (
-                                <div className="text-[9px] text-warn bg-warn/10 p-2 rounded-lg border border-warn/30 flex items-start gap-1">
-                                    <span>⚠️</span>
-                                    <div>
-                                        Surplus absorption off —{' '}
-                                        <Link
-                                            to="/settings?tab=advanced&field=executor.excess_pv.priority"
-                                            className="text-accent hover:underline font-semibold"
-                                        >
-                                            add this charger to Excess PV priority
-                                        </Link>
+                {/* Planned per-day estimate (known vs forecast-based) */}
+                {!planPending && charger.planned_by_day && charger.planned_by_day.length > 0 && (
+                    <div className={`flex items-center gap-2 ${replanFailed ? 'opacity-60' : ''}`}>
+                        <div className="shrink-0 text-[9px] font-medium uppercase tracking-wider text-muted">
+                            Planned per day{replanFailed && ' (last plan)'}
+                        </div>
+                        <div className="custom-scrollbar flex min-w-0 flex-1 justify-end gap-1 overflow-x-auto">
+                            {charger.planned_by_day.map((day) => {
+                                const d = parseLocalISODate(day.date)
+                                const dayName = d.toLocaleDateString([], { weekday: 'short' })
+                                const isToday = day.date === dayKey
+                                const estimated = day.basis === 'estimated'
+                                return (
+                                    <div
+                                        key={day.date}
+                                        data-testid={`planned-day-${day.date}`}
+                                        data-basis={day.basis}
+                                        title={
+                                            estimated
+                                                ? 'Estimate based on forecast prices — updates as prices are published'
+                                                : 'Planned on published prices'
+                                        }
+                                        className={`flex shrink-0 items-baseline gap-1 rounded border px-1.5 py-px ${
+                                            isToday
+                                                ? 'border-accent/30 bg-accent/10 text-accent-ink'
+                                                : 'border-line bg-surface2 text-muted'
+                                        } ${estimated ? 'border-dashed opacity-60' : ''}`}
+                                    >
+                                        <span className="text-[8px] font-semibold uppercase">{dayName}</span>
+                                        <span className="text-[10px] font-bold">{day.kwh.toFixed(1)}</span>
+                                        {estimated && <span className="text-[8px] italic">est.</span>}
                                     </div>
-                                </div>
-                            )
-                        ) : (
-                            <div className="text-[9px] text-muted bg-surface-elevated p-2 rounded-lg border border-line/10">
-                                ℹ️ Binary chargers can't absorb surplus — set up a current-type charger to use free PV.
-                            </div>
-                        )}
+                                )
+                            })}
+                        </div>
                     </div>
                 )}
             </div>
 
-            {/* Action footer: never shrinks, always visible */}
-            <div className="shrink-0 pt-2" data-testid="ev-card-footer">
-                {isEditing ? (
-                    <div key="footer-edit" className="flex gap-2">
-                        {hasGoal && (
-                            <button
-                                type="button"
-                                onClick={() => setManualEdit(false)}
-                                className="flex-1 bg-surface-elevated hover:bg-surface border border-line/20 text-muted hover:text-text py-1 px-3 rounded-lg text-xs transition font-semibold"
-                            >
-                                Cancel
-                            </button>
-                        )}
-                        <button
-                            type="submit"
-                            form={formId}
-                            disabled={submitting}
-                            className="flex-1 bg-accent hover:bg-accent2 text-on-accent py-1 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1"
+            <div
+                className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10px] font-bold uppercase tracking-wider"
+                data-testid="ev-card-footer"
+            >
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {hasGoal && charger.keep_on_after_target && (
+                        <span className="flex items-center gap-1 text-good" data-testid="ev-keep-on">
+                            <span className="h-1 w-1 rounded-full bg-good" />
+                            Keep on
+                        </span>
+                    )}
+                    {showSurplusChip && (
+                        <span
+                            className={`flex items-center gap-1 ${surplus ? 'text-good' : 'text-warn'}`}
+                            data-testid="ev-surplus-chip"
+                            title={
+                                surplus
+                                    ? 'Charges from surplus PV when available'
+                                    : 'Surplus absorption off: add this charger to Excess PV priority'
+                            }
                         >
-                            {submitting ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                                <>
-                                    <Save className="h-3 w-3" />
-                                    Save Goal
-                                </>
-                            )}
-                        </button>
-                    </div>
-                ) : (
-                    <div key="footer-view" className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={handleClear}
-                            disabled={submitting}
-                            className="flex-1 bg-surface-elevated hover:bg-surface border border-line/20 text-bad py-1 px-3 rounded-lg text-xs transition font-semibold flex items-center justify-center gap-1"
-                        >
-                            <Trash2 className="h-3 w-3" />
-                            Clear Goal
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setManualEdit(true)}
-                            className="flex-1 bg-accent hover:bg-accent2 text-on-accent py-1 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1"
-                        >
-                            Configure Goal
-                        </button>
-                    </div>
+                            <Sun className="h-3 w-3" aria-hidden />
+                            {surplus ? 'Surplus PV' : 'Surplus PV off'}
+                        </span>
+                    )}
+                </div>
+                {hasGoal && goal.repeat === 'none' && (
+                    <span className="font-medium normal-case tracking-normal text-muted" data-testid="ev-once-date">
+                        {repeatLabel(goal)} ({goal.readyByDate})
+                    </span>
                 )}
             </div>
-        </div>
+        </section>
     )
 }

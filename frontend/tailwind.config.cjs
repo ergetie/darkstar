@@ -42,6 +42,7 @@ module.exports = {
                 neutral: 'rgb(var(--color-neutral) / <alpha-value>)',
                 accent: 'rgb(var(--color-accent) / <alpha-value>)',
                 accent2: 'rgb(var(--color-accent2) / <alpha-value>)',
+                'accent-ink': 'rgb(var(--color-accent-ink) / <alpha-value>)',
                 good: 'rgb(var(--color-good) / <alpha-value>)',
                 house: 'rgb(var(--color-house) / <alpha-value>)',
                 water: 'rgb(var(--color-water) / <alpha-value>)',

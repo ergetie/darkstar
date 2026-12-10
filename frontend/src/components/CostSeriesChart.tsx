@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState, type TouchEvent } from 'react'
 import type {
     BatteryBenchmarkResponse,
     CostSeriesPoint,
@@ -9,7 +9,8 @@ import type {
 import { compactAxisLabel, layoutAxisTicks, type AxisTick } from '../lib/costAxisTicks'
 import { exclusionPhrase } from '../lib/costExclusion'
 import { useElementWidth } from '../lib/useElementWidth'
-import { formatMoney, useCurrency } from '../lib/currency'
+import { moneyUnitLabel, useCurrency } from '../lib/currency'
+import { readoutAmount } from '../lib/gridFinancial'
 
 interface Props {
     series: CostSeriesResponse | null
@@ -33,6 +34,12 @@ type Bar = {
     actualRunning: number | null
     start: string
     end: string
+    /** x (percent) of the bucket end, where the running lines hold the bucket's value */
+    endX: number
+    /** y (percent) of each running line at the bucket end; null where that line has a gap there */
+    dsY: number | null
+    gridY: number | null
+    actualY: number | null
 }
 type ExcludedBand = {
     left: number
@@ -295,6 +302,10 @@ export function computeCostChartGeometry(
             actualRunning: 'cumulative_net_cost_sek' in point ? point.cumulative_net_cost_sek : null,
             start: point.start,
             end: 'end' in point ? point.end : new Date(end).toISOString(),
+            endX: ((end - axisStart) / duration) * 100,
+            dsY: null,
+            gridY: null,
+            actualY: null,
         }
     })
 
@@ -396,9 +407,23 @@ export function computeCostChartGeometry(
     const withY = (points: PlotPoint[][]) =>
         points.map((segment) => segment.map((point) => ({ ...point, y: yOf(point.value) })))
     const actualWithY = withY(actualSegments)
-    const dsSegments = withY(dsRawSegments).flatMap((segment) => splitDsAtZero(segment))
+    const dsWithY = withY(dsRawSegments)
+    const dsSegments = dsWithY.flatMap((segment) => splitDsAtZero(segment))
     const gridSegments = withY(gridRawSegments)
-    const saving = makeSavingShapes(withY(dsRawSegments), gridSegments)
+    const saving = makeSavingShapes(dsWithY, gridSegments)
+    // A bucket's crosshair dot sits on a line only where the line really has a point at the bucket end.
+    const yAt = (segments: PlotPoint[][], time: number): number | null => {
+        for (const segment of segments) {
+            for (const point of segment) if (Math.abs(point.time - time) < 1000) return point.y
+        }
+        return null
+    }
+    for (const bar of bars) {
+        const endMs = Date.parse(bar.end)
+        bar.dsY = yAt(dsWithY, endMs)
+        bar.gridY = yAt(gridSegments, endMs)
+        bar.actualY = yAt(actualWithY, endMs)
+    }
     const zeroY = yOf(0)
     const hindsightSegments = withY(hindsightRaw)
     const hindsightArea = makeSavingShapes(withY(hindsightDs), hindsightSegments)
@@ -437,19 +462,26 @@ export function computeCostChartGeometry(
     }
 }
 
-function formatSignedCost(value: number, currency: string | null): string {
-    return `${value > 0 ? '−' : value < 0 ? '+' : ''}${formatMoney(Math.abs(value), { currency })}`
-}
-
 function pathOf(points: Pick<PlotPoint, 'x' | 'y'>[]): string {
     return points.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x},${point.y}`).join(' ')
 }
 
+/** Tone of an amount where a positive cost means paying (bad) and a negative one earning (good). */
+function costTone(value: number): string {
+    return value > 0 ? 'text-bad' : value < 0 ? 'text-good' : 'text-muted'
+}
+
+const PLOT_FRAME = 'relative flex-1 min-h-[88px] rounded border border-line/60 bg-canvas/90'
+
 export default function CostSeriesChart({ series, benchmark = null, loading, seriesError = false }: Props) {
     const currency = useCurrency()
+    const gradientId = useId().replace(/:/g, '')
     const [hover, setHover] = useState<number | null>(null)
     // Pointer type of the press in progress; null when the click came from the keyboard.
     const pressType = useRef<string | null>(null)
+    // A touch that moved scrubs; it clears on release instead of toggling like a tap.
+    const dragged = useRef(false)
+    const plotRef = useRef<HTMLDivElement>(null)
     const [axisRef, axisWidth] = useElementWidth<HTMLDivElement>()
     const hasComparisonPoints =
         !!series?.grid_only_comparison &&
@@ -462,12 +494,12 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
     )
 
     if (loading && !series) {
-        return <div className="skeleton flex-1 min-h-[120px] w-full rounded-ds-md" aria-busy="true" />
+        return <div className="skeleton flex-1 min-h-[88px] w-full rounded" aria-busy="true" />
     }
     if (seriesError && !series) {
         return (
             <div
-                className="flex-1 min-h-[120px] flex items-center justify-center rounded-ds-md bg-surface2/30 text-xs text-muted"
+                className="flex-1 min-h-[88px] flex items-center justify-center rounded border border-line/60 bg-canvas/90 text-xs text-muted"
                 role="status"
                 data-testid="cost-chart-error"
             >
@@ -477,7 +509,7 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
     }
     if (!series || !hasRenderablePoints) {
         return (
-            <div className="flex-1 min-h-[120px] flex items-center justify-center rounded-ds-md bg-surface2/30 text-xs text-muted">
+            <div className="flex-1 min-h-[88px] flex items-center justify-center rounded border border-line/60 bg-canvas/90 text-xs text-muted">
                 No recorded slots yet for this period
             </div>
         )
@@ -500,15 +532,15 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
         const key = hourKey(start, timezone)
         repeatedHours.set(key, (repeatedHours.get(key) ?? 0) + 1)
     }
-    const hoveredLabel = hovered
-        ? series.bucket === 'hour'
+    const bucketLabel = (startIso: string) =>
+        series.bucket === 'hour'
             ? formatHour(
-                  Date.parse(hovered.start),
+                  Date.parse(startIso),
                   timezone,
-                  (repeatedHours.get(hourKey(Date.parse(hovered.start), timezone)) ?? 0) > 1,
+                  (repeatedHours.get(hourKey(Date.parse(startIso), timezone)) ?? 0) > 1,
               )
-            : formatDay(Date.parse(hovered.start), timezone)
-        : null
+            : formatDay(Date.parse(startIso), timezone)
+    const hoveredLabel = hovered ? bucketLabel(hovered.start) : null
     const hoveredStartMs = hovered ? Date.parse(hovered.start) : null
     const hoveredEndMs = hovered ? Date.parse(hovered.end) : null
     const hoveredExclusions =
@@ -523,84 +555,132 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
             : `${formatDay(band.startMs, timezone)} ${clock(band.startMs)}–${formatDay(band.endMs, timezone)} ${clock(band.endMs)}`
     const lineTone = series.points[series.points.length - 1]?.cumulative_net_cost_sek ?? 0
     const actualTone = lineTone <= 0 ? 'stroke-good' : 'stroke-bad'
-    const compareBarItems = geometry.bars
+    const hasExport = geometry.bars.some((bar) => bar.exportH > 0)
+    const hasHindsight = geometry.hindsightSegments.length > 0 || geometry.hindsightExcluded.length > 0
+    const unit = moneyUnitLabel(currency)
+    // The fill takes the tone of the DS line it hangs from: earning (at or below zero) good, paying bad.
+    const fillTone = (shape: { tone: 'good' | 'bad'; points: { y: number }[] }): 'good' | 'bad' => {
+        if (!geometry.hasComparison) return shape.tone
+        return (shape.points[0].y + shape.points[1].y) / 2 >= geometry.zeroY ? 'good' : 'bad'
+    }
+
+    const barAt = (clientX: number): number | null => {
+        const rect = plotRef.current?.getBoundingClientRect()
+        if (!rect || rect.width <= 0) return null
+        const percent = ((clientX - rect.left) / rect.width) * 100
+        const bar = geometry.bars.find((item) => percent >= item.left && percent <= item.left + item.width)
+        return bar ? bar.index : null
+    }
+    const onTouchMove = (event: TouchEvent) => {
+        const touch = event.touches[0]
+        if (!touch) return
+        dragged.current = true
+        setHover(barAt(touch.clientX))
+    }
+    const endTouch = () => {
+        if (dragged.current) {
+            dragged.current = false
+            pressType.current = null
+            setHover(null)
+        }
+    }
+
+    const readoutTail = (bar: Bar) => (
+        <>
+            {' '}
+            {unit}
+            {' · IMP '}
+            <span className="text-bad">{readoutAmount(bar.importCost)}</span>
+        </>
+    )
 
     return (
-        <div className={`flex-1 flex flex-col min-h-[120px] ${loading ? 'opacity-60' : ''} transition-opacity`}>
-            <div className="text-xs mb-1" data-testid="cost-chart-header">
-                <div className="h-4 whitespace-nowrap text-muted uppercase tracking-wider">
-                    {series.bucket === 'hour' ? 'Actual cost so far' : 'Actual cost per day'}
-                </div>
+        <div className={`flex h-full min-h-0 flex-1 flex-col ${loading ? 'opacity-60' : ''} transition-opacity`}>
+            <div
+                className="mb-1.5 flex min-h-4 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[9px] tracking-wider text-muted"
+                data-testid="cost-chart-header"
+            >
                 {hovered ? (
-                    <div className="min-h-4 tabular-nums text-muted" data-testid="cost-chart-readout">
-                        {hoveredLabel} ·{' '}
-                        <span className="text-bad">{formatSignedCost(hovered.importCost, currency)}</span> import /{' '}
-                        <span className="text-good">
-                            {hovered.exportRevenue > 0 ? '+' : hovered.exportRevenue < 0 ? '−' : ''}
-                            {formatMoney(Math.abs(hovered.exportRevenue), { currency })}
-                        </span>{' '}
-                        export
+                    <div
+                        className="min-w-0 max-w-full truncate whitespace-nowrap rounded bg-accent/10 px-1.5 py-0.5 font-semibold uppercase tabular-nums text-text"
+                        data-testid="cost-chart-readout"
+                    >
+                        {hoveredLabel}
                         {geometry.hasComparison ? (
                             <>
                                 {' · DS '}
-                                <span className="text-text">{formatSignedCost(hovered.dsRunning ?? 0, currency)}</span>
-                                {' · Grid-only '}
-                                <span className="text-text">
-                                    {formatSignedCost(hovered.gridRunning ?? 0, currency)}
+                                <span className={costTone(hovered.dsRunning ?? 0)}>
+                                    {readoutAmount(hovered.dsRunning ?? 0)}
+                                </span>
+                                {' / GRID '}
+                                <span className={costTone(hovered.gridRunning ?? 0)}>
+                                    {readoutAmount(hovered.gridRunning ?? 0)}
                                 </span>
                             </>
                         ) : (
                             <>
-                                {' · Actual '}
-                                <span className="text-text">
-                                    {formatSignedCost(hovered.actualRunning ?? 0, currency)}
+                                {' · ACTUAL '}
+                                <span className={costTone(hovered.actualRunning ?? 0)}>
+                                    {readoutAmount(hovered.actualRunning ?? 0)}
                                 </span>
                             </>
                         )}
-                        {hoveredExclusions.map((band) => (
-                            <div
-                                key={`${band.startMs}-${band.reason}-${band.component}`}
-                                className="text-warn"
-                                data-testid="cost-chart-excluded-readout"
-                            >
-                                Not compared: {exclusionPhrase(band.reason, band.component)} ({spanRange(band)})
-                            </div>
-                        ))}
+                        {readoutTail(hovered)}
                     </div>
                 ) : (
-                    <div className="flex min-h-4 flex-wrap items-center gap-x-3 gap-y-0.5 text-muted">
-                        <span className="flex items-center gap-1 whitespace-nowrap">
-                            <span className="h-2 w-2 rounded-sm bg-bad/60" /> import
+                    <>
+                        <span className="min-w-0 truncate font-semibold uppercase">
+                            {series.bucket === 'hour' ? 'Actual cost so far' : 'Actual cost per day'}
                         </span>
-                        <span className="flex items-center gap-1 whitespace-nowrap">
-                            <span className="h-2 w-2 rounded-sm bg-good/60" /> export
-                        </span>
-                        {geometry.hasComparison ? (
-                            <>
-                                <span className="flex items-center gap-1 whitespace-nowrap">
-                                    <span className="h-0.5 w-3 rounded-full bg-good" /> DS
-                                </span>
-                                <span className="flex items-center gap-1 whitespace-nowrap">
-                                    <span className="w-3 border-t-2 border-dotted border-muted" /> Grid-only
-                                </span>
-                                {(geometry.hindsightSegments.length > 0 || geometry.hindsightExcluded.length > 0) && (
-                                    <span className="flex items-center gap-1 whitespace-nowrap">
-                                        <span className="w-3 border-t-2 border-dashed border-accent" /> Hindsight
-                                    </span>
-                                )}
-                            </>
-                        ) : (
+                        <div className="flex shrink-0 items-center gap-2">
                             <span className="flex items-center gap-1 whitespace-nowrap">
-                                <span className="h-0.5 w-3 rounded-full bg-good" /> Actual
+                                <span className="h-1.5 w-1.5 rounded-[1px] bg-bad/60" />
+                                imp
                             </span>
-                        )}
-                    </div>
+                            {hasExport && (
+                                <span className="flex items-center gap-1 whitespace-nowrap">
+                                    <span className="h-1.5 w-1.5 rounded-[1px] bg-good/60" />
+                                    exp
+                                </span>
+                            )}
+                            {geometry.hasComparison ? (
+                                <>
+                                    <span className="flex items-center gap-1 whitespace-nowrap">
+                                        <span className="h-0.5 w-2.5 rounded-full bg-gradient-to-r from-bad to-good" />
+                                        DS
+                                    </span>
+                                    <span className="flex items-center gap-1 whitespace-nowrap">
+                                        <span className="w-2.5 border-t border-dashed border-muted" />
+                                        grid
+                                    </span>
+                                    {hasHindsight && (
+                                        <span className="flex items-center gap-1 whitespace-nowrap">
+                                            <span className="w-2.5 border-t-2 border-dotted border-accent" />
+                                            hindsight
+                                        </span>
+                                    )}
+                                </>
+                            ) : (
+                                <span className="flex items-center gap-1 whitespace-nowrap">
+                                    <span className="h-0.5 w-2.5 rounded-full bg-gradient-to-r from-bad to-good" />
+                                    Actual
+                                </span>
+                            )}
+                        </div>
+                    </>
                 )}
             </div>
 
             <div
-                className="relative flex-1 min-h-[90px] rounded-ds-md bg-surface2/30 overflow-hidden"
+                ref={plotRef}
+                className={`${PLOT_FRAME} cursor-crosshair touch-pan-y overflow-hidden`}
                 onMouseLeave={() => setHover(null)}
+                onTouchStart={() => {
+                    dragged.current = false
+                }}
+                onTouchMove={onTouchMove}
+                onTouchEnd={endTouch}
+                onTouchCancel={endTouch}
             >
                 {geometry.partialBands.map((band) => (
                     <div
@@ -628,14 +708,43 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                     preserveAspectRatio="none"
                     aria-hidden="true"
                 >
+                    <defs>
+                        {(['good', 'bad'] as const).map((tone) => (
+                            <linearGradient key={tone} id={`${gradientId}-${tone}`} x1="0" y1="0" x2="0" y2="1">
+                                <stop
+                                    offset="0%"
+                                    style={{ stopColor: `rgb(var(--color-${tone}))`, stopOpacity: 0.3 }}
+                                />
+                                <stop
+                                    offset="100%"
+                                    style={{ stopColor: `rgb(var(--color-${tone}))`, stopOpacity: 0.03 }}
+                                />
+                            </linearGradient>
+                        ))}
+                    </defs>
+                    {[33, 66].map((y) => (
+                        <line
+                            key={y}
+                            x1="0"
+                            x2="100"
+                            y1={y}
+                            y2={y}
+                            className="stroke-line"
+                            strokeOpacity={0.5}
+                            strokeDasharray="1 3"
+                            vectorEffect="non-scaling-stroke"
+                        />
+                    ))}
                     <line
                         x1="0"
                         x2="100"
                         y1={geometry.zeroY}
                         y2={geometry.zeroY}
-                        className="stroke-line"
-                        strokeDasharray="1.5 1.5"
+                        className="stroke-muted"
+                        strokeOpacity={0.5}
+                        strokeDasharray="2 2"
                         vectorEffect="non-scaling-stroke"
+                        data-testid="cost-chart-zero-line"
                     />
                     {geometry.bars.map((bar) => (
                         <g key={bar.index} className="cost-chart-bar" style={{ animationDelay: `${bar.index * 15}ms` }}>
@@ -644,14 +753,14 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                                 width={bar.width * 0.35}
                                 y={100 - bar.importH}
                                 height={bar.importH}
-                                className={`fill-bad ${hover === bar.index ? 'opacity-90' : 'opacity-40'}`}
+                                className={`fill-bad ${hover === bar.index ? 'opacity-80' : 'opacity-35'}`}
                             />
                             <rect
                                 x={bar.left + bar.width * 0.53}
                                 width={bar.width * 0.35}
                                 y={100 - bar.exportH}
                                 height={bar.exportH}
-                                className={`fill-good ${hover === bar.index ? 'opacity-90' : 'opacity-40'}`}
+                                className={`fill-good ${hover === bar.index ? 'opacity-80' : 'opacity-35'}`}
                             />
                         </g>
                     ))}
@@ -660,8 +769,7 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                             key={`saving-${index}`}
                             data-testid="cost-chart-saving"
                             d={`${pathOf(shape.points)} Z`}
-                            className={shape.tone === 'good' ? 'fill-good' : 'fill-bad'}
-                            fillOpacity={geometry.hasComparison ? 0.18 : 0.1}
+                            fill={`url(#${gradientId}-${fillTone(shape)})`}
                         />
                     ))}
                     {geometry.hindsightExcluded.map((band, index) => (
@@ -695,7 +803,7 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                                     fill="none"
                                     className="stroke-accent"
                                     strokeWidth="1.5"
-                                    strokeDasharray="4 3"
+                                    strokeDasharray="1 3"
                                     strokeLinecap="round"
                                     vectorEffect="non-scaling-stroke"
                                 />
@@ -707,8 +815,8 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                                     d={pathOf(segment)}
                                     fill="none"
                                     className="stroke-muted"
-                                    strokeWidth="1.5"
-                                    strokeDasharray="1 3"
+                                    strokeWidth="1.4"
+                                    strokeDasharray="4 3"
                                     strokeLinecap="round"
                                     vectorEffect="non-scaling-stroke"
                                 />
@@ -721,6 +829,7 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                                     fill="none"
                                     className={segment.tone === 'good' ? 'stroke-good' : 'stroke-bad'}
                                     strokeWidth="2"
+                                    strokeLinecap="round"
                                     strokeLinejoin="round"
                                     vectorEffect="non-scaling-stroke"
                                 />
@@ -741,13 +850,85 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                         ))
                     )}
                 </svg>
+                <div
+                    ref={axisRef}
+                    data-testid="cost-chart-axis"
+                    className="pointer-events-none absolute inset-x-0 bottom-1 h-6 text-[9px] tabular-nums text-muted"
+                >
+                    {layoutAxisTicks(geometry.ticks, axisWidth).map((tick, index) => (
+                        <span
+                            key={`${tick.x}-${tick.label}-${index}`}
+                            title={tick.label}
+                            className="absolute whitespace-nowrap"
+                            style={{
+                                left: `${tick.x}%`,
+                                top: `${tick.row * 11}px`,
+                                marginLeft: tick.align === 'start' ? 6 : tick.align === 'end' ? -6 : 0,
+                                transform:
+                                    tick.align === 'start'
+                                        ? 'translateX(0)'
+                                        : tick.align === 'end'
+                                          ? 'translateX(-100%)'
+                                          : 'translateX(-50%)',
+                            }}
+                        >
+                            {compactAxisLabel(tick.label)}
+                        </span>
+                    ))}
+                </div>
+                {hovered && (
+                    <div className="pointer-events-none absolute inset-0" data-testid="cost-chart-crosshair">
+                        <div
+                            className="absolute inset-y-0 border-l border-dashed border-accent-ink/80"
+                            style={{ left: `${hovered.endX}%` }}
+                        />
+                        {geometry.hasComparison ? (
+                            <>
+                                {hovered.gridY !== null && (
+                                    <span
+                                        data-testid="cost-chart-dot-grid"
+                                        className="absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-muted bg-canvas"
+                                        style={{ left: `${hovered.endX}%`, top: `${hovered.gridY}%` }}
+                                    />
+                                )}
+                                {hovered.dsY !== null && (
+                                    <span
+                                        data-testid="cost-chart-dot-ds"
+                                        className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-canvas bg-accent-ink"
+                                        style={{ left: `${hovered.endX}%`, top: `${hovered.dsY}%` }}
+                                    />
+                                )}
+                            </>
+                        ) : (
+                            hovered.actualY !== null && (
+                                <span
+                                    data-testid="cost-chart-dot-actual"
+                                    className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-canvas bg-accent-ink"
+                                    style={{ left: `${hovered.endX}%`, top: `${hovered.actualY}%` }}
+                                />
+                            )
+                        )}
+                    </div>
+                )}
+                {hoveredExclusions.length > 0 && (
+                    <div className="pointer-events-none absolute left-1 top-1 max-w-[calc(100%-8px)] rounded bg-canvas/85 px-1 py-0.5 text-[9px] leading-tight text-warn">
+                        {hoveredExclusions.map((band) => (
+                            <div
+                                key={`${band.startMs}-${band.reason}-${band.component}`}
+                                data-testid="cost-chart-excluded-readout"
+                            >
+                                Not compared: {exclusionPhrase(band.reason, band.component)} ({spanRange(band)})
+                            </div>
+                        ))}
+                    </div>
+                )}
                 <div className="absolute inset-0" aria-label="Cost-series chart buckets">
-                    {compareBarItems.map((bar) => (
+                    {geometry.bars.map((bar) => (
                         <button
                             key={bar.index}
                             type="button"
-                            aria-label={`${series.bucket === 'hour' ? 'Hour' : 'Day'} ${series.bucket === 'hour' ? formatHour(Date.parse(bar.start), timezone, (repeatedHours.get(hourKey(Date.parse(bar.start), timezone)) ?? 0) > 1) : formatDay(Date.parse(bar.start), timezone)} cost details`}
-                            className={`absolute top-0 h-full ${hover === bar.index ? 'bg-text/5' : ''}`}
+                            aria-label={`${series.bucket === 'hour' ? 'Hour' : 'Day'} ${bucketLabel(bar.start)} cost details`}
+                            className={`absolute top-0 h-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${hover === bar.index ? 'bg-text/5' : ''}`}
                             style={{ left: `${bar.left}%`, width: `${Math.max(bar.width, 0.25)}%` }}
                             // Hover is for mouse/pen only. A touch tap also fires emulated mouseenter and
                             // focus, which would open the readout and let the click toggle it straight back.
@@ -773,27 +954,6 @@ export default function CostSeriesChart({ series, benchmark = null, loading, ser
                         />
                     ))}
                 </div>
-            </div>
-            <div ref={axisRef} className="relative h-8 text-[10px] text-muted tabular-nums mt-1">
-                {layoutAxisTicks(geometry.ticks, axisWidth).map((tick, index) => (
-                    <span
-                        key={`${tick.x}-${tick.label}-${index}`}
-                        title={tick.label}
-                        className="absolute whitespace-nowrap"
-                        style={{
-                            left: `${tick.x}%`,
-                            top: `${tick.row * 16}px`,
-                            transform:
-                                tick.align === 'start'
-                                    ? 'translateX(0)'
-                                    : tick.align === 'end'
-                                      ? 'translateX(-100%)'
-                                      : 'translateX(-50%)',
-                        }}
-                    >
-                        {compactAxisLabel(tick.label)}
-                    </span>
-                ))}
             </div>
         </div>
     )

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as timezone from '../lib/timezone'
-import { getDefaultDatesForPeriod, isValidDateRange } from './CommandDomains'
+import { getDefaultDatesForPeriod, isValidDateRange } from './gridFinancial'
 
 const now = new Date('2026-07-15T12:00:00Z')
 

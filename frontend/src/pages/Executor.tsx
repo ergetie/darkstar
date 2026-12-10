@@ -651,7 +651,7 @@ export default function Executor() {
     }
 
     return (
-        <div className="px-4 pt-16 pb-24 lg:px-8 lg:pt-4 lg:pb-4 min-h-screen lg:h-screen flex flex-col gap-3 overflow-auto lg:overflow-hidden">
+        <div className="px-4 pt-16 pb-24 lg:px-8 lg:pt-4 lg:pb-4 min-h-[calc(100vh/var(--ui-zoom))] lg:h-[calc(100vh/var(--ui-zoom))] flex flex-col gap-3 overflow-auto lg:overflow-hidden">
             <h1 className="sr-only">Executor Control Center</h1>
 
             {error && (

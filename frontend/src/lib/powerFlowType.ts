@@ -1,7 +1,7 @@
 import type { LayoutMode } from './powerFlowGeometry'
 
 /** JetBrains Mono advance width (em); every glyph is equally wide, so text widths can be computed exactly. */
-const CHAR_EM = 0.6
+export const CHAR_EM = 0.6
 /** Tailwind `tracking-tight`, used by both metric values. */
 const VALUE_CHAR_EM = CHAR_EM - 0.025
 /** Gap (px) between the EV state icon and its text. */

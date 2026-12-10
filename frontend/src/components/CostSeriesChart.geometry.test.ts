@@ -108,6 +108,70 @@ describe('computeCostChartGeometry', () => {
         expect(geometry.bars[0].gridRunning).toBe(10)
     })
 
+    it('plots a rising cost upwards: more paid is a smaller y, and the zero line lies below it', () => {
+        const geometry = computeCostChartGeometry(series(comparison()))
+        const ds = geometry.dsSegments[0].points
+        const grid = geometry.gridSegments[0]
+        for (let index = 1; index < ds.length; index += 1) expect(ds[index].y).toBeLessThan(ds[index - 1].y)
+        // Grid-only costs more than DS at the end, so it plots higher.
+        expect(grid[grid.length - 1].y).toBeLessThan(ds[ds.length - 1].y)
+        expect(ds[0].y).toBeCloseTo(geometry.zeroY)
+        expect(ds[ds.length - 1].y).toBeLessThan(geometry.zeroY)
+    })
+
+    it('plots earning (negative cost) below the zero line', () => {
+        const earning = comparison({
+            points: [
+                {
+                    ...comparison().points![0],
+                    cumulative_ds_cost_sek: -4,
+                    cumulative_grid_only_cost_sek: 2,
+                },
+            ],
+            segments: [
+                {
+                    start: '2026-10-05T00:00:00+02:00',
+                    end: '2026-10-05T01:00:00+02:00',
+                    points: [
+                        {
+                            at: '2026-10-05T00:00:00+02:00',
+                            cumulative_ds_cost_sek: 0,
+                            cumulative_grid_only_cost_sek: 0,
+                        },
+                        {
+                            at: '2026-10-05T01:00:00+02:00',
+                            cumulative_ds_cost_sek: -4,
+                            cumulative_grid_only_cost_sek: 2,
+                        },
+                    ],
+                },
+            ],
+        })
+        const geometry = computeCostChartGeometry(series(earning))
+        expect(geometry.dsSegments[0].tone).toBe('good')
+        expect(geometry.dsSegments[0].points[1].y).toBeGreaterThan(geometry.zeroY)
+    })
+
+    it('gives each bucket a crosshair x at its end and a dot on a line only where the line has a point there', () => {
+        const whole = computeCostChartGeometry(series(comparison()))
+        expect(whole.bars[0].endX).toBeCloseTo((1 / 24) * 100)
+        expect(whole.bars[0].dsY).toBe(whole.dsSegments[0].points[4].y)
+        expect(whole.bars[0].gridY).toBe(whole.gridSegments[0][4].y)
+
+        // The last quarter of the hour is a gap: no point at the bucket end, so no dot on either line.
+        const gap = comparison()
+        gap.segments = [{ ...gap.segments![0], points: gap.segments![0].points.slice(0, 4) }]
+        const broken = computeCostChartGeometry(series(gap))
+        expect(broken.bars[0].dsY).toBeNull()
+        expect(broken.bars[0].gridY).toBeNull()
+    })
+
+    it('puts the actual-line dot on the bucket end when there is no comparison', () => {
+        const geometry = computeCostChartGeometry(series(unavailable()))
+        expect(geometry.bars[0].actualY).toBe(geometry.actualSegments[0][1].y)
+        expect(geometry.bars[0].dsY).toBeNull()
+    })
+
     it('breaks both line and saving geometry at an excluded slot within a bucket', () => {
         const partial = comparison({
             status: 'partial',

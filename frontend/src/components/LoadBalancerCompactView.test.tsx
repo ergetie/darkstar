@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import FuseStatusChip from './FuseStatusChip'
+import { litCells } from '../lib/fuseTelemetry'
+import { ONE_LINE_MIN_PX } from './FuseTelemetry'
 import LoadBalancerCompactView from './LoadBalancerCompactView'
 import type { LoadBalancerStatusResponse } from '../lib/api'
 
@@ -20,11 +22,13 @@ function baseStatus(overrides: Partial<LoadBalancerStatusResponse> = {}): LoadBa
     }
 }
 
+const onOpenDetails = vi.fn()
+
 function renderView(status: LoadBalancerStatusResponse | null) {
     return render(
         <MemoryRouter>
             <FuseStatusChip status={status} />
-            <LoadBalancerCompactView status={status} />
+            <LoadBalancerCompactView status={status} onOpenDetails={onOpenDetails} />
         </MemoryRouter>,
     )
 }
@@ -57,10 +61,10 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByTestId('fuse-led-2')).toHaveAttribute('data-lit', '0')
     })
 
-    it('puts Details next to the chips in the footer', () => {
+    it('puts the Details button next to the chips in the footer', () => {
         renderView(baseStatus({ ev: [ev()] }))
-        const link = screen.getByRole('link', { name: 'Details →' })
-        expect(link.parentElement).toContainElement(screen.getByTestId('device-chip'))
+        const button = screen.getByRole('button', { name: 'Details →' })
+        expect(button.parentElement).toContainElement(screen.getByTestId('device-chip'))
     })
 
     it('shows only the status chip, with an accessible label and no title text', () => {
@@ -75,12 +79,12 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByText(/Loading load balancer status/)).toBeInTheDocument()
     })
 
-    it('shows NOMINAL with an OK point and links to the Executor page', () => {
+    it('shows NOMINAL with an OK point', () => {
         renderView(baseStatus({ phase_current_a: { '1': 4, '2': 6.5, '3': 3 } }))
         expect(screen.getByTestId('fuse-badge')).toHaveTextContent('NOMINAL')
         expect(screen.getByTestId('fuse-point-badge')).toHaveTextContent('[ OK ]')
         expect(screen.getByTestId('fuse-amps-2')).toHaveTextContent('6.5 A')
-        expect(screen.getByRole('link', { name: 'Details →' })).toHaveAttribute('href', '/executor')
+        expect(screen.getByRole('button', { name: 'Details →' })).toBeInTheDocument()
     })
 
     it('shows RELIEVING while the balancer intervenes and keeps the reason accessible', () => {
@@ -144,6 +148,91 @@ describe('LoadBalancerCompactView', () => {
         expect(screen.getByTestId('fuse-led-1')).toHaveAttribute('data-lit', '7')
         expect(screen.getByTestId('fuse-led-2')).toHaveAttribute('data-lit', '14')
         expect(screen.getByTestId('fuse-led-3')).toHaveAttribute('data-lit', '0')
+    })
+
+    it('lays each phase out on one line: label left, LED bar and heat track in the middle, amps and heat right', () => {
+        renderView(
+            baseStatus({
+                phase_current_a: { '1': 3.4, '2': 5, '3': 5 },
+                phase_heat_percent: { 1: 0, 2: 0, 3: 0 },
+                phase_heat_state: { 1: 'cold', 2: 'cold', 3: 'cold' },
+            }),
+        )
+        const row = screen.getByTestId('fuse-phase-1')
+        expect(row).toHaveAttribute('data-layout', 'one-line')
+        const [label, middle, readout] = Array.from(row.children)
+        expect(label).toHaveTextContent('L1')
+        expect(middle).toContainElement(screen.getByTestId('fuse-led-1'))
+        expect(middle).toContainElement(screen.getByTestId('fuse-heat-track-1'))
+        expect(readout).toContainElement(screen.getByTestId('fuse-amps-1'))
+        expect(readout).toHaveTextContent('3.4 Aheat 0%')
+        // whole grid squares tall: the LED row of each phase sits on the grid
+        expect(row).toHaveStyle({ height: 'calc(2 * var(--led-pitch))' })
+    })
+
+    describe('narrow cards', () => {
+        afterEach(() => vi.restoreAllMocks())
+        const atWidth = (width: number) =>
+            vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+                width,
+                height: 100,
+                x: 0,
+                y: 0,
+                top: 0,
+                left: 0,
+                right: width,
+                bottom: 100,
+                toJSON: () => ({}),
+            })
+
+        it('falls back to text above the LEDs below the one-line width, keeping the standard LED size', () => {
+            atWidth(ONE_LINE_MIN_PX - 1)
+            renderView(baseStatus())
+            const row = screen.getByTestId('fuse-phase-1')
+            expect(row).toHaveAttribute('data-layout', 'two-line')
+            expect(row.firstElementChild).toContainElement(screen.getByTestId('fuse-amps-1'))
+            expect(row.firstElementChild).not.toContainElement(screen.getByTestId('fuse-led-1'))
+            expect(screen.getByTestId('lb-compact-point-main').style.getPropertyValue('--led-pitch')).toBe('')
+        })
+
+        it('stays one line at the one-line width', () => {
+            atWidth(ONE_LINE_MIN_PX)
+            renderView(baseStatus())
+            expect(screen.getByTestId('fuse-phase-1')).toHaveAttribute('data-layout', 'one-line')
+        })
+
+        it('grows the bar in whole LEDs with the room, the same on every point and phase', () => {
+            // 22 label + 8 + bar + 8 + 52 readout: a 447 px bar holds floor(450 / 15) = 30 LEDs
+            atWidth(ONE_LINE_MIN_PX + 150)
+            renderView(baseStatus())
+            const row = screen.getByTestId('fuse-phase-1')
+            expect(row).toHaveAttribute('data-layout', 'one-line')
+            for (const p of [1, 2, 3]) {
+                expect(screen.getByTestId(`fuse-led-${p}`).querySelectorAll('[data-state]')).toHaveLength(30)
+            }
+            // rated zone stays 70 % (21 of 30 cells) and the lit count follows the 30-cell scale
+            const rating = Number(screen.getByTestId('lb-compact-point-main').textContent?.match(/(\d+) A/)?.[1])
+            expect(screen.getByTestId('fuse-led-1')).toHaveAttribute('data-lit', String(litCells(5, rating, 30)))
+            expect(row.style.gridTemplateColumns).toContain('calc(30 *')
+        })
+
+        it('keeps 20 LEDs just below the next whole LED and when unmeasured', () => {
+            atWidth(ONE_LINE_MIN_PX + 14)
+            renderView(baseStatus())
+            expect(screen.getByTestId('fuse-led-1').querySelectorAll('[data-state]')).toHaveLength(20)
+        })
+
+        it('shrinks the LEDs to the largest whole-pixel pitch only when 20 of them do not fit at all', () => {
+            atWidth(257)
+            renderView(baseStatus())
+            expect(screen.getByTestId('fuse-phase-1')).toHaveAttribute('data-layout', 'two-line')
+            expect(screen.getByTestId('lb-compact-point-main').style.getPropertyValue('--led-pitch')).toBe('13px')
+        })
+    })
+
+    it('has no history strips in the body', () => {
+        renderView(baseStatus())
+        expect(screen.queryByTestId('lb-history')).not.toBeInTheDocument()
     })
 
     it('renders one telemetry section with three phases per point', () => {
@@ -252,7 +341,7 @@ describe('LoadBalancerCompactView', () => {
             }),
         )
         const chips = screen.getAllByTestId('device-chip')
-        expect(screen.queryByRole('button')).not.toBeInTheDocument()
+        expect(chips[0].closest('button')).toBeNull()
         expect(chips[0]).toHaveAttribute('title', 'Throttled to relieve Grid L2')
         expect(chips[0].querySelector('.bg-lb-led')).toBeNull()
         expect(chips[1].querySelector('.bg-lb-led')).not.toBeNull()
@@ -261,5 +350,39 @@ describe('LoadBalancerCompactView', () => {
     it('says so when no loads are controlled', () => {
         renderView(baseStatus())
         expect(screen.getByText('No controlled loads')).toBeInTheDocument()
+    })
+
+    describe('point layout', () => {
+        const point = (id: string, name: string) => ({
+            id,
+            name,
+            position: 'grid' as const,
+            rating_a: 16,
+            phase_current_a: { '1': 3, '2': 4, '3': 5 },
+            phase_headroom_a: { '1': 13, '2': 12, '3': 11 },
+        })
+        const withPoints = (n: number) =>
+            baseStatus({
+                points: ['Grid', 'House', 'Garage', 'Shed'].slice(0, n).map((name, i) => point(`p${i}`, name)),
+            })
+
+        it.each([1, 2, 3, 4])('stacks %i point(s) in one column, each in a corner frame', (n) => {
+            renderView(withPoints(n))
+            expect(screen.getByTestId('lb-compact-points')).toHaveClass('flex-col')
+            expect(screen.getAllByTestId(/^lb-compact-point-/)).toHaveLength(n)
+            // the corner frame replaces the point's own corner marks
+            screen.getAllByTestId(/^lb-compact-point-/).forEach((el) => {
+                expect(el.parentElement).toHaveClass('border-line/60')
+                expect(el.querySelectorAll('span[style*="width: 7px"]')).toHaveLength(0)
+            })
+        })
+
+        it('keeps the footer after the points', () => {
+            renderView(withPoints(2))
+            const points = screen.getByTestId('lb-compact-points')
+            const button = screen.getByRole('button', { name: 'Details →' })
+            expect(points.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+            expect(button.parentElement).toHaveClass('mt-auto')
+        })
     })
 })

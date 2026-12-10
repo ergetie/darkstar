@@ -82,7 +82,7 @@ describe('EVChargingCard re-planning feedback', () => {
         expect(screen.queryByText('Planned per day')).not.toBeInTheDocument()
         expect(screen.queryByTestId('ev-plan-values')).not.toBeInTheDocument()
         // Goal values stay visible.
-        expect(screen.getByText('07:00')).toBeInTheDocument()
+        expect(screen.getByTestId('ev-goal-pill')).toHaveTextContent('By 07:00')
     })
 
     it('shows the new plan once pending clears', () => {

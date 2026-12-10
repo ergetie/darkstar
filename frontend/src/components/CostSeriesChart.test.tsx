@@ -106,16 +106,17 @@ const series = (gridOnly?: GridOnlyComparison): CostSeriesResponse => ({
     grid_only_comparison: gridOnly,
 })
 
-const dottedPath = (container: HTMLElement) => container.querySelector('path[stroke-dasharray="1 3"]')
+const dashedGridPath = (container: HTMLElement) => container.querySelector('path[stroke-dasharray="4 3"]')
 
 afterEach(() => setCurrency(null))
 
 describe('CostSeriesChart', () => {
-    it('draws the solid DS and dotted Grid-only lines with no comparison switch', () => {
+    it('draws the solid DS and dashed grid-only lines with no comparison switch', () => {
         const { container } = render(<CostSeriesChart series={series(comparison())} loading={false} />)
-        expect(dottedPath(container)).not.toBeNull()
+        expect(dashedGridPath(container)).not.toBeNull()
+        expect(container.querySelector('[data-testid="ds-line"]')).not.toHaveAttribute('stroke-dasharray')
         expect(screen.getByText('DS')).toBeInTheDocument()
-        expect(screen.getByText('Grid-only')).toBeInTheDocument()
+        expect(screen.getByText('grid')).toBeInTheDocument()
         expect(screen.queryByRole('tab')).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: /comparison/i })).not.toBeInTheDocument()
     })
@@ -130,9 +131,9 @@ describe('CostSeriesChart', () => {
     it('falls back to Actual and omits comparison lines when no amount is available', () => {
         const { container } = render(<CostSeriesChart series={series(comparison('unavailable'))} loading={false} />)
         expect(container.querySelector('[data-testid="actual-line"]')).not.toBeNull()
-        expect(dottedPath(container)).toBeNull()
+        expect(dashedGridPath(container)).toBeNull()
         expect(screen.getByText('Actual')).toBeInTheDocument()
-        expect(screen.queryByText('Grid-only')).not.toBeInTheDocument()
+        expect(screen.queryByText('grid')).not.toBeInTheDocument()
     })
 
     it('shows a local bucket readout for keyboard focus and pointer hover', () => {
@@ -140,8 +141,8 @@ describe('CostSeriesChart', () => {
         const bucket = screen.getByRole('button', { name: 'Hour 12:00 cost details' })
         fireEvent.focus(bucket)
         expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('12:00')
-        expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('DS')
-        expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('Grid-only')
+        expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('12:00 · DS −8.0 / GRID −10.0')
+        expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('IMP −3.0')
         fireEvent.blur(bucket)
         expect(screen.queryByTestId('cost-chart-readout')).not.toBeInTheDocument()
     })
@@ -152,6 +153,7 @@ describe('CostSeriesChart', () => {
         fireEvent.focus(screen.getByRole('button', { name: 'Hour 12:00 cost details' }))
         const text = screen.getByTestId('cost-chart-readout').textContent ?? ''
         expect(text).toMatch(/\d EUR/)
+        expect(text.match(/EUR/g)).toHaveLength(1)
         expect(text).not.toMatch(/SEK|\bkr\b/)
     })
 
@@ -277,10 +279,10 @@ describe('CostSeriesChart', () => {
             return value
         }
         const axisLabels = (container: HTMLElement) =>
-            [...container.querySelectorAll<HTMLElement>('.relative.h-8 > span')].map((node) => ({
+            [...container.querySelectorAll<HTMLElement>('[data-testid="cost-chart-axis"] > span')].map((node) => ({
                 text: node.textContent,
                 left: Number.parseFloat(node.style.left),
-                row: Number.parseInt(node.style.top, 10) / 16,
+                row: Number.parseInt(node.style.top, 10) / 11,
             }))
 
         afterEach(() => vi.restoreAllMocks())
@@ -395,5 +397,133 @@ describe('CostSeriesChart', () => {
             fireEvent.focus(screen.getByRole('button', { name: 'Hour 12:00 cost details' }))
             expect(screen.queryByTestId('cost-chart-excluded-readout')).not.toBeInTheDocument()
         })
+    })
+
+    describe('scrubbing', () => {
+        const hour12 = () => screen.getByRole('button', { name: 'Hour 12:00 cost details' })
+
+        it('shows a crosshair and two round HTML dots, and the readout replaces the title and legend', () => {
+            const { container } = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+            expect(screen.getByText('Actual cost so far')).toBeInTheDocument()
+            expect(screen.getByText('imp')).toBeInTheDocument()
+            expect(screen.queryByTestId('cost-chart-crosshair')).not.toBeInTheDocument()
+            fireEvent.focus(hour12())
+            expect(screen.queryByText('Actual cost so far')).not.toBeInTheDocument()
+            expect(screen.queryByText('imp')).not.toBeInTheDocument()
+            expect(screen.getByTestId('cost-chart-readout')).toBeInTheDocument()
+            const ds = screen.getByTestId('cost-chart-dot-ds')
+            const grid = screen.getByTestId('cost-chart-dot-grid')
+            for (const dot of [ds, grid]) {
+                expect(dot.tagName).toBe('SPAN')
+                expect(dot).toHaveClass('rounded-full')
+                expect(container.querySelector('svg')).not.toContainElement(dot)
+            }
+            expect(Number.parseFloat(ds.style.left)).toBeCloseTo((13 / 24) * 100)
+            expect(Number.parseFloat(grid.style.top)).toBeLessThan(Number.parseFloat(ds.style.top))
+        })
+
+        it('puts no dot on a line that has a gap at that bucket', () => {
+            const value = comparison('partial')
+            value.segments = [{ ...value.segments![0] }]
+            render(<CostSeriesChart series={series(value)} loading={false} />)
+            fireEvent.focus(hour12())
+            expect(screen.getByTestId('cost-chart-readout')).toBeInTheDocument()
+            expect(screen.queryByTestId('cost-chart-dot-ds')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('cost-chart-dot-grid')).not.toBeInTheDocument()
+        })
+
+        it('shows one actual dot without a comparison', () => {
+            render(<CostSeriesChart series={series(comparison('unavailable'))} loading={false} />)
+            fireEvent.focus(hour12())
+            expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('12:00 · ACTUAL −2.0')
+            expect(screen.getByTestId('cost-chart-dot-actual')).toBeInTheDocument()
+            expect(screen.queryByTestId('cost-chart-dot-ds')).not.toBeInTheDocument()
+        })
+
+        it('keeps the readout on one line so it never pushes the layout', () => {
+            render(<CostSeriesChart series={series(comparison())} loading={false} />)
+            fireEvent.focus(hour12())
+            expect(screen.getByTestId('cost-chart-readout')).toHaveClass('truncate', 'whitespace-nowrap')
+        })
+
+        it('uses touch-action pan-y so the page still scrolls', () => {
+            const { container } = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+            expect(container.querySelector('.cursor-crosshair')).toHaveClass('touch-pan-y')
+        })
+
+        describe('touch drag', () => {
+            afterEach(() => vi.restoreAllMocks())
+
+            it('scrubs the bucket under the finger and clears on release', () => {
+                vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+                    left: 0,
+                    width: 100,
+                } as DOMRect)
+                const { container } = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+                const plot = container.querySelector('.cursor-crosshair') as HTMLElement
+                // 12:00-13:00 spans 50 % to 54.2 % of the day.
+                fireEvent.touchStart(plot, { touches: [{ clientX: 40 }] })
+                fireEvent.touchMove(plot, { touches: [{ clientX: 52 }] })
+                expect(screen.getByTestId('cost-chart-readout')).toHaveTextContent('12:00')
+                fireEvent.touchMove(plot, { touches: [{ clientX: 10 }] })
+                expect(screen.queryByTestId('cost-chart-readout')).not.toBeInTheDocument()
+                fireEvent.touchMove(plot, { touches: [{ clientX: 53 }] })
+                expect(screen.getByTestId('cost-chart-readout')).toBeInTheDocument()
+                fireEvent.touchEnd(plot)
+                expect(screen.queryByTestId('cost-chart-readout')).not.toBeInTheDocument()
+            })
+        })
+    })
+
+    describe('legend', () => {
+        it('names hindsight only when a hindsight line exists, and exp only with export', () => {
+            const none = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+            expect(screen.queryByText('hindsight')).not.toBeInTheDocument()
+            expect(screen.getByText('exp')).toBeInTheDocument()
+            none.unmount()
+
+            const noExport = comparison()
+            noExport.points = noExport.points!.map((point) => ({ ...point, export_revenue_sek: 0 }))
+            const value = series(noExport)
+            value.points = value.points.map((point) => ({ ...point, export_revenue_sek: 0 }))
+            const quiet = render(<CostSeriesChart series={value} loading={false} />)
+            expect(screen.queryByText('exp')).not.toBeInTheDocument()
+            quiet.unmount()
+
+            const day = series(comparison())
+            day.bucket = 'day'
+            const benchmark = {
+                start_date: '2026-10-05',
+                end_date: '2026-10-05',
+                days: [{ date: '2026-10-05', status: 'scored', missed_sek: 1 }],
+                totals: {},
+            } as never
+            render(<CostSeriesChart series={day} benchmark={benchmark} loading={false} />)
+            expect(screen.getByText('hindsight')).toBeInTheDocument()
+        })
+    })
+
+    it('gives every chart its own gradient ids and references them from the fill', () => {
+        const first = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+        const second = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+        const ids = (container: HTMLElement) =>
+            [...container.querySelectorAll('linearGradient')].map((node) => node.getAttribute('id') as string)
+        const firstIds = ids(first.container)
+        const secondIds = ids(second.container)
+        expect(firstIds).toHaveLength(2)
+        expect(new Set([...firstIds, ...secondIds]).size).toBe(4)
+        for (const id of firstIds) expect(id).not.toMatch(/[:#]/)
+        const fill = first.container.querySelector('[data-testid="cost-chart-saving"]')?.getAttribute('fill')
+        expect(fill).toMatch(/^url\(#/)
+        expect(firstIds.map((id) => `url(#${id})`)).toContain(fill)
+    })
+
+    it('draws the zero line and keeps the plot a fixed, scrollable-safe frame', () => {
+        const { container } = render(<CostSeriesChart series={series(comparison())} loading={false} />)
+        expect(container.querySelector('[data-testid="cost-chart-zero-line"]')).not.toBeNull()
+        expect(container.querySelector('path[data-testid="ds-line"]')).toHaveAttribute(
+            'vector-effect',
+            'non-scaling-stroke',
+        )
     })
 })

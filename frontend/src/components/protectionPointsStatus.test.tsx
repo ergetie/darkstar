@@ -57,15 +57,15 @@ describe('LoadBalancerCompactView per point', () => {
         render(
             <MemoryRouter>
                 <FuseStatusChip status={s} />
-                <LoadBalancerCompactView status={s} />
+                <LoadBalancerCompactView status={s} onOpenDetails={() => undefined} />
             </MemoryRouter>,
         )
 
     it('shows one telemetry section per point with its name, rating and worst-phase heat', () => {
         view(status([grid, house], { state: 'throttling' }))
         expect(screen.getAllByTestId('lb-compact-point-grid')).toHaveLength(1)
-        expect(screen.getByTestId('lb-compact-point-grid')).toHaveTextContent('Grid • 25 A')
-        expect(screen.getByTestId('lb-compact-point-house')).toHaveTextContent('House • 16 A')
+        expect(screen.getByTestId('lb-compact-point-grid')).toHaveTextContent('Grid · 25 A')
+        expect(screen.getByTestId('lb-compact-point-house')).toHaveTextContent('House · 16 A')
         expect(within(screen.getByTestId('lb-compact-point-house')).getByTestId('fuse-phase-1')).toHaveTextContent(
             'heat 70%',
         )
@@ -82,10 +82,11 @@ describe('LoadBalancerCompactView per point', () => {
         )
     })
 
-    it('lays four points out in a two-column grid', () => {
+    it('stacks four points in one column', () => {
         const { container } = view(status([grid, house, { ...grid, id: 'a' }, { ...house, id: 'b' }]))
         expect(screen.getAllByTestId(/^lb-compact-point-/)).toHaveLength(4)
-        expect(container.querySelector('.grid-cols-2')).not.toBeNull()
+        expect(screen.getByTestId('lb-compact-points')).toHaveClass('flex-col')
+        expect(container.querySelector('.grid-cols-2')).toBeNull()
     })
 
     it('keeps a single point as one section', () => {

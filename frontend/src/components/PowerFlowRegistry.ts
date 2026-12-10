@@ -10,10 +10,23 @@ import type { LucideIcon } from 'lucide-react'
 import { deriveEvNodeView, type EvChargerStatus, type EvLiveReading } from './evNodeView'
 
 export interface PowerFlowData {
-    solar: { kw: number; todayKwh?: number }
+    solar: {
+        kw: number
+        todayKwh?: number
+        /** Today's PV forecast total (VS FCST view). */
+        forecastKwh?: number | null
+        /** Where the forecast comes from, and whether it is the personalised (tuned) one. */
+        sourceLabel?: string | null
+        sourceActive?: boolean
+    }
     battery: { kw: number; soc: number } // +charge, -discharge
     grid: { kw: number; importKwh?: number; exportKwh?: number } // +import, -export
-    house: { kw: number; todayKwh?: number }
+    house: {
+        kw: number
+        todayKwh?: number
+        /** Average daily consumption (VS FCST view). */
+        avgKwh?: number | null
+    }
     water: { kw: number; todayKwh?: number }
     ev?: { kw: number }
     evPluggedIn?: boolean // Rev UI18: Streamed from backend

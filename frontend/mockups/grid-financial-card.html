@@ -1,0 +1,1033 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Darkstar // Grid & Financial Card Mockup</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            obsidian: '#0b0e13',
+            surface: '#12171e',
+            surfaceBorder: '#1f2733',
+            pillBg: '#1a202a',
+            dsAmber: '#facc15',
+            dsCoral: '#f87171',
+            dsEmerald: '#34d399',
+            dsCyan: '#38bdf8',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #0b0e13;
+      font-family: 'JetBrains Mono', monospace;
+      color: #e2e8f0;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Subtle Darkstar blueprint grid background for Hero KPI & Chart */
+    .blueprint-grid {
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+
+    /* Unified corner-ticked technical frame matching Load Balancer */
+    .corner-ticks {
+      position: relative;
+      background: rgba(15, 20, 28, 0.65);
+    }
+    .corner-ticks .tick {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      pointer-events: none;
+      border-color: #64748b;
+      z-index: 2;
+    }
+    .tick-tl { top: -1px; left: -1px; border-top: 1.5px solid; border-left: 1.5px solid; }
+    .tick-tr { top: -1px; right: -1px; border-top: 1.5px solid; border-right: 1.5px solid; }
+    .tick-bl { bottom: -1px; left: -1px; border-bottom: 1.5px solid; border-left: 1.5px solid; }
+    .tick-br { bottom: -1px; right: -1px; border-bottom: 1.5px solid; border-right: 1.5px solid; }
+
+    /* Dark native date input styling */
+    input[type="date"] {
+      color-scheme: dark;
+    }
+
+    /* Smooth width transition for Desktop/Mobile preview toggle */
+    .preview-shell {
+      transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Slide-up audit drawer */
+    .drawer-panel {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+    }
+    .drawer-closed {
+      transform: translateY(100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .drawer-open {
+      transform: translateY(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* Custom subtle scrollbar for audit drawer */
+    ::-webkit-scrollbar {
+      width: 4px;
+      height: 4px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f141c;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6 select-none">
+
+  <!-- Preview Toolbar (Outside Card) -->
+  <div class="w-full max-w-[460px] mb-4 flex items-center justify-between px-1">
+    <div class="flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-dsEmerald shadow-[0_0_8px_#34d399]"></span>
+      <span class="text-[11px] tracking-widest uppercase text-slate-400">Darkstar // Compact Mockup</span>
+    </div>
+    <div class="inline-flex items-center bg-[#151b24] border border-[#1f2733] rounded-lg p-0.5 text-[11px]">
+      <button id="btn-desktop" onclick="setViewport('desktop')"
+        class="px-2.5 py-1 rounded-md font-semibold transition-colors bg-dsAmber text-slate-950">
+        Desktop (460px)
+      </button>
+      <button id="btn-mobile" onclick="setViewport('mobile')"
+        class="px-2.5 py-1 rounded-md font-medium transition-colors text-slate-400 hover:text-slate-200">
+        Mobile (360px)
+      </button>
+    </div>
+  </div>
+
+  <!-- Responsive Preview Shell -->
+  <div id="preview-shell" class="preview-shell w-full max-w-[460px]">
+
+    <!-- =========================================================
+         DARKSTAR CARD: GRID & FINANCIAL (COMPACT)
+         ========================================================= -->
+    <div id="darkstar-card"
+      class="relative bg-surface border border-surfaceBorder rounded-[14px] p-3.5 sm:p-4 shadow-2xl overflow-hidden flex flex-col gap-3">
+
+      <!-- 1. CARD HEADER -->
+      <div class="flex items-center justify-between gap-2">
+        <!-- Left: Title + Timeframe Dropdown -->
+        <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="w-5 h-5 rounded-md bg-dsCoral/15 border border-dsCoral/30 text-dsCoral flex items-center justify-center text-[11px] font-bold shrink-0">$</span>
+            <span class="text-[11px] sm:text-xs font-semibold tracking-wider text-slate-200 truncate">GRID &amp; FINANCIAL</span>
+          </div>
+
+          <!-- Compact Timeframe Dropdown -->
+          <div class="relative">
+            <button id="timeframe-btn" onclick="toggleTimeframeMenu(event)"
+              class="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-pillBg border border-slate-700/70 hover:border-slate-500 text-[10px] font-semibold tracking-wider text-dsAmber uppercase transition-colors">
+              <span id="timeframe-label">TODAY</span>
+              <svg class="w-2.5 h-2.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+
+            <!-- Dropdown Menu -->
+            <div id="timeframe-menu" onclick="event.stopPropagation()"
+              class="hidden absolute left-0 mt-1.5 w-52 bg-[#161c26] border border-slate-700/80 rounded-lg shadow-2xl py-1 z-30">
+              <button onclick="selectTimeframe('today')" class="tf-opt w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-800/80 flex items-center justify-between text-dsAmber font-semibold" data-tf="today">
+                <span>Today</span><span class="text-[9px] opacity-70">24h</span>
+              </button>
+              <button onclick="selectTimeframe('yesterday')" class="tf-opt w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-800/80 flex items-center justify-between text-slate-300" data-tf="yesterday">
+                <span>Yesterday</span><span class="text-[9px] opacity-50">-1d</span>
+              </button>
+              <button onclick="selectTimeframe('7d')" class="tf-opt w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-800/80 flex items-center justify-between text-slate-300" data-tf="7d">
+                <span>Last 7 Days</span><span class="text-[9px] opacity-50">7d</span>
+              </button>
+              <button onclick="selectTimeframe('30d')" class="tf-opt w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-800/80 flex items-center justify-between text-slate-300" data-tf="30d">
+                <span>Last 30 Days</span><span class="text-[9px] opacity-50">30d</span>
+              </button>
+
+              <!-- Custom Range Trigger -->
+              <div class="border-t border-slate-800 mt-1 pt-1">
+                <button onclick="toggleCustomPicker()" class="tf-opt w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-800/80 flex items-center justify-between text-slate-300" data-tf="custom">
+                  <span>Custom Range</span>
+                  <span id="custom-chevron" class="text-[9px] opacity-60">▾</span>
+                </button>
+
+                <!-- Inline Custom Date Picker -->
+                <div id="custom-picker-panel" class="hidden px-2.5 pt-1.5 pb-2 bg-[#11161f] border-t border-slate-800/80 space-y-2">
+                  <div class="grid grid-cols-1 gap-1.5">
+                    <label class="flex flex-col gap-0.5">
+                      <span class="text-[9px] uppercase tracking-wider text-slate-500">Start Date</span>
+                      <input id="custom-start" type="date" value="2026-12-01"
+                        class="w-full bg-[#18202c] border border-slate-700 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-dsAmber" />
+                    </label>
+                    <label class="flex flex-col gap-0.5">
+                      <span class="text-[9px] uppercase tracking-wider text-slate-500">End Date</span>
+                      <input id="custom-end" type="date" value="2026-12-07"
+                        class="w-full bg-[#18202c] border border-slate-700 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-dsAmber" />
+                    </label>
+                  </div>
+                  <div id="custom-error" class="hidden text-[9px] text-dsCoral">End date must be on or after start date.</div>
+                  <button onclick="applyCustomRange()"
+                    class="w-full py-1.5 rounded-md bg-dsAmber hover:bg-amber-300 text-slate-950 font-bold text-[10px] tracking-wider uppercase transition-colors">
+                    Apply Range
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Segmented Pill Toggle [ Chart | Ledger ] -->
+        <div class="inline-flex items-center bg-pillBg border border-slate-800 rounded-lg p-0.5 shrink-0">
+          <button id="tab-chart" onclick="setView('chart')"
+            class="px-2.5 py-1 rounded-md text-[11px] font-bold transition-all bg-dsAmber text-slate-950 shadow-sm">
+            Chart
+          </button>
+          <button id="tab-ledger" onclick="setView('ledger')"
+            class="px-2.5 py-1 rounded-md text-[11px] font-medium transition-all text-slate-400 hover:text-slate-200">
+            Ledger
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. SUB-CARD 1: HERO KPI STRIP (Corner-Tick Frame) -->
+      <div class="corner-ticks blueprint-grid border border-slate-800/60 px-3 py-2.5">
+        <span class="tick tick-tl"></span>
+        <span class="tick tick-tr"></span>
+        <span class="tick tick-bl"></span>
+        <span class="tick tick-br"></span>
+
+        <div id="kpi-grid" class="grid grid-cols-3 gap-2 items-center">
+          <!-- KPI 1: Net Cost -->
+          <div class="min-w-0">
+            <div class="text-[9px] tracking-widest text-slate-400 uppercase truncate">NET COST</div>
+            <div class="flex items-baseline gap-1 mt-0.5">
+              <span id="kpi-net-cost" class="text-[15px] sm:text-[17px] font-bold text-dsCoral tracking-tight">-170.83</span>
+              <span class="text-[9px] text-slate-400 font-medium">SEK</span>
+            </div>
+            <div id="kpi-incl-wear" class="text-[9px] text-slate-500 truncate">-173.66 incl. wear</div>
+          </div>
+
+          <!-- KPI 2: DS vs Grid-only -->
+          <div class="min-w-0 border-l border-slate-800/80 pl-2">
+            <div class="text-[9px] tracking-widest text-slate-400 uppercase truncate">DS VS GRID</div>
+            <div class="flex items-baseline gap-1 mt-0.5">
+              <span id="kpi-ds-delta" class="text-[14px] sm:text-[15px] font-bold text-dsEmerald tracking-tight">-48.43</span>
+              <span class="text-[9px] text-slate-400">SEK</span>
+            </div>
+            <div class="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.2 rounded bg-dsEmerald/10 border border-dsEmerald/25 text-[8.5px] text-dsEmerald font-semibold">
+              <span id="kpi-savings-pct">SAVED 22%</span>
+            </div>
+          </div>
+
+          <!-- KPI 3: Energy Flow + LED Bar -->
+          <div class="min-w-0 border-l border-slate-800/80 pl-2">
+            <div class="text-[9px] tracking-widest text-slate-400 uppercase truncate">ENERGY FLOW</div>
+            <div class="flex items-center justify-between text-[10.5px] sm:text-[11px] font-semibold mt-0.5">
+              <span class="text-dsCoral"><span class="text-[9px]">↓</span><span id="kpi-import">47.9</span></span>
+              <span class="text-dsEmerald"><span class="text-[9px]">↑</span><span id="kpi-export">0.1</span></span>
+            </div>
+            <!-- Power Flow Style LED Bar -->
+            <div id="led-bar" class="flex items-center gap-[2px] mt-1.5" title="Import vs Export Ratio (kWh)">
+              <!-- Populated by JS -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. SUB-CARD 2: MAIN BODY (Fixed compact height ~162px to prevent layout jump) -->
+      <div class="corner-ticks blueprint-grid border border-slate-800/60 relative h-[162px] p-2.5">
+        <span class="tick tick-tl"></span>
+        <span class="tick tick-tr"></span>
+        <span class="tick tick-bl"></span>
+        <span class="tick tick-br"></span>
+
+        <!-- VIEW A: CHART VIEW (Default) -->
+        <div id="view-chart" class="h-full flex flex-col justify-between">
+          <!-- Chart Header + Legend -->
+          <div class="flex items-center justify-between text-[9px] tracking-wider uppercase px-0.5">
+            <div class="flex items-center gap-2 min-w-0">
+              <span id="chart-title" class="text-slate-400 font-semibold truncate">ACTUAL COST SO FAR</span>
+              <span id="scrub-readout" class="hidden text-dsAmber font-semibold bg-dsAmber/10 px-1.5 py-0.5 rounded truncate"></span>
+            </div>
+            <div class="flex items-center gap-2 text-slate-400 lowercase shrink-0">
+              <span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-[1px] bg-dsCoral"></span>imp</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-[1.5px] bg-dsCoral"></span>DS</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-[1.5px] border-t border-dashed border-slate-400"></span>grid</span>
+            </div>
+          </div>
+
+          <!-- Interactive Responsive SVG Chart -->
+          <div id="chart-container" class="relative flex-1 mt-1.5 rounded bg-[#0c1017]/90 border border-slate-800/60 overflow-hidden cursor-crosshair touch-none">
+            <svg id="cost-svg" class="w-full h-full block" viewBox="0 0 420 132" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="savingsFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#f87171" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="#f87171" stop-opacity="0.03" />
+                </linearGradient>
+              </defs>
+              <!-- Horizontal guide lines -->
+              <line x1="0" y1="28" x2="420" y2="28" stroke="#1e293b" stroke-width="0.75" stroke-dasharray="2 3" />
+              <line x1="0" y1="64" x2="420" y2="64" stroke="#1e293b" stroke-width="0.75" stroke-dasharray="2 3" />
+              <line x1="0" y1="100" x2="420" y2="100" stroke="#1e293b" stroke-width="0.75" />
+
+              <!-- Dynamic SVG Layers -->
+              <g id="svg-bars"></g>
+              <path id="svg-area" fill="url(#savingsFill)"></path>
+              <path id="svg-grid-line" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3.5 3" stroke-linecap="round"></path>
+              <path id="svg-ds-line" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+
+              <!-- Interactive Scrub Crosshair -->
+              <g id="svg-scrub" class="hidden">
+                <line id="scrub-line" x1="0" y1="6" x2="0" y2="112" stroke="#facc15" stroke-width="1" stroke-dasharray="2 2" />
+                <circle id="scrub-dot-grid" cx="0" cy="0" r="3" fill="#0e131a" stroke="#94a3b8" stroke-width="1.5" />
+                <circle id="scrub-dot-ds" cx="0" cy="0" r="3.5" fill="#facc15" stroke="#0e131a" stroke-width="1.5" />
+              </g>
+            </svg>
+
+            <!-- X-Axis Time Labels -->
+            <div id="chart-xaxis" class="absolute bottom-1 left-2 right-2 flex justify-between text-[9px] text-slate-500 pointer-events-none">
+              <span>00:00</span>
+              <span>06:00</span>
+              <span>12:00</span>
+              <span>18:00</span>
+              <span>24:00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW B: LEDGER VIEW -->
+        <div id="view-ledger" class="hidden h-full px-0.5">
+          <div id="ledger-rows" class="flex flex-col justify-between h-full text-[11px]">
+            <!-- Populated dynamically by JS -->
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. CARD FOOTER (Matching Load Balancer + Visible EV Pill) -->
+      <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+        <!-- Left: Technical Status Pills (Wrap neatly on 360px mobile) -->
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pillBg border border-slate-700/70 text-[10px] text-slate-300 font-medium">
+            <span class="text-slate-500">SPOT</span>
+            <span id="pill-spot" class="text-slate-100 font-semibold">1.85</span>
+          </span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pillBg border border-slate-700/70 text-[10px] text-slate-300 font-medium">
+            <span class="text-slate-500">ALL-IN</span>
+            <span id="pill-allin" class="text-dsCyan font-semibold">3.07</span>
+          </span>
+          <!-- Visible EV Cost Pill (Clickable -> jumps to EV section in Audit Drawer) -->
+          <button id="pill-ev" onclick="openDrawer('ev')"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pillBg border border-slate-800 text-[10px] text-slate-500 font-medium hover:border-slate-600 transition-colors"
+            title="Click to inspect EV charging breakdown">
+            <span id="pill-ev-icon" class="hidden text-dsAmber text-[9px]">⚡</span>
+            <span>EV</span>
+            <span id="pill-ev-val" class="font-semibold">0 SEK</span>
+          </button>
+        </div>
+
+        <!-- Right: DETAILS -> Action Link -->
+        <button onclick="openDrawer()"
+          class="inline-flex items-center gap-1 text-[11px] font-bold tracking-wider text-dsAmber hover:text-amber-300 transition-colors shrink-0 py-0.5 px-1 rounded focus:outline-none">
+          <span>DETAILS</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </div>
+
+      <!-- =========================================================
+           5. SLIDE-UP AUDIT DRAWER (Inside Card)
+           ========================================================= -->
+      <div id="audit-drawer"
+        class="drawer-panel drawer-closed absolute inset-0 bg-[#0e131a]/98 backdrop-blur-sm z-40 flex flex-col p-3.5 sm:p-4">
+        <!-- Drawer Header -->
+        <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <span class="px-1.5 py-0.5 rounded bg-dsAmber/15 border border-dsAmber/30 text-dsAmber text-[9px] font-bold tracking-widest">AUDIT</span>
+            <span id="drawer-title" class="text-xs font-semibold text-slate-200 tracking-wide">FINANCIAL BREAKDOWN // TODAY</span>
+          </div>
+          <button onclick="closeDrawer()"
+            class="px-2 py-1 rounded-md bg-pillBg border border-slate-700 text-[10px] text-slate-300 hover:text-white hover:border-slate-500 transition-colors">
+            ESC / CLOSE ✕
+          </button>
+        </div>
+
+        <!-- Drawer Scrollable Content -->
+        <div id="drawer-content" class="flex-1 overflow-y-auto py-2.5 space-y-2.5 text-[11px]">
+          <!-- Populated dynamically by JS -->
+        </div>
+
+        <!-- Drawer Footer -->
+        <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-[9.5px] text-slate-500">
+          <span>DARKSTAR // SHADOW MODE AUDIT</span>
+          <span id="drawer-footer-net" class="text-dsCoral font-semibold">NET: -173.66 SEK</span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Subtle Hint -->
+  <p class="mt-4 text-[10px] text-slate-500 text-center max-w-[460px]">
+    Tip: Switch timeframes or pick a <span class="text-slate-300">Custom Range</span>, tap the <span class="text-dsCyan">EV</span> pill or <span class="text-dsAmber">DETAILS →</span>, and drag across the chart.
+  </p>
+
+  <script>
+    // =========================================================================
+    // MOCK DATA FOR TIMEFRAMES
+    // =========================================================================
+    const DATA = {
+      today: {
+        label: 'TODAY',
+        netCost: '-170.83',
+        inclWear: '-173.66 incl. wear',
+        dsDelta: '-48.43',
+        savingsPct: 'SAVED 22%',
+        importKwh: '47.9',
+        exportKwh: '0.1',
+        ledActive: 11,
+        spot: '1.85',
+        allIn: '3.07',
+        evCostNum: 0,
+        evCostStr: '0 SEK',
+        evKwhStr: '0.0 kWh',
+        evAvgStr: '—',
+        xAxis: ['00:00', '06:00', '12:00', '18:00', '24:00'],
+        ledger: [
+          { label: 'Grid Import', value: '-147.1 SEK', color: 'text-dsCoral' },
+          { label: 'Fixed fees', value: '-23.9 SEK', color: 'text-dsCoral' },
+          { label: 'Export Rev', value: '+0.2 SEK', color: 'text-dsEmerald' },
+          { label: 'Battery Charge', value: '-83.5 SEK', color: 'text-dsCoral' },
+          { label: 'Battery Wear', value: '-2.8 SEK', color: 'text-dsCoral' },
+        ],
+        audit: {
+          gridTariff: '0.62 SEK/kWh',
+          energyTax: '0.43 SEK/kWh',
+          vat: '25%',
+          batteryCycles: '0.20 cycles @ 14.0 SEK/cycle',
+          arbitrageNet: '+45.63 SEK net after wear',
+          exportAvg: '1.92 SEK/kWh'
+        },
+        series: [
+          { t: '00:00', ds: 4, grid: 6, imp: 1.8 },
+          { t: '01:00', ds: 12, grid: 18, imp: 3.1 },
+          { t: '02:00', ds: 28, grid: 42, imp: 5.4 },
+          { t: '03:00', ds: 52, grid: 74, imp: 6.2 },
+          { t: '04:00', ds: 78, grid: 106, imp: 5.8 },
+          { t: '05:00', ds: 98, grid: 132, imp: 4.5 },
+          { t: '06:00', ds: 112, grid: 148, imp: 3.2 },
+          { t: '07:00', ds: 122, grid: 162, imp: 2.1 },
+          { t: '08:00', ds: 131, grid: 174, imp: 1.9 },
+          { t: '09:00', ds: 138, grid: 182, imp: 1.4 },
+          { t: '10:00', ds: 144, grid: 189, imp: 1.6 },
+          { t: '11:00', ds: 151, grid: 196, imp: 1.8 },
+          { t: '12:00', ds: 158, grid: 204, imp: 2.2 },
+          { t: '13:00', ds: 164, grid: 211, imp: 2.0 },
+          { t: '14:00', ds: 170.83, grid: 219.26, imp: 1.7 },
+        ],
+        maxSlots: 24
+      },
+      yesterday: {
+        label: 'YESTERDAY',
+        netCost: '-142.10',
+        inclWear: '-146.30 incl. wear',
+        dsDelta: '-61.20',
+        savingsPct: 'SAVED 30%',
+        importKwh: '41.2',
+        exportKwh: '2.4',
+        ledActive: 9,
+        spot: '1.62',
+        allIn: '2.84',
+        evCostNum: 28.4,
+        evCostStr: '-28.4 SEK',
+        evKwhStr: '11.2 kWh',
+        evAvgStr: '2.54 SEK/kWh',
+        xAxis: ['00:00', '06:00', '12:00', '18:00', '24:00'],
+        ledger: [
+          { label: 'Grid Import', value: '-122.4 SEK', color: 'text-dsCoral' },
+          { label: 'Fixed fees', value: '-23.9 SEK', color: 'text-dsCoral' },
+          { label: 'Export Rev', value: '+4.2 SEK', color: 'text-dsEmerald' },
+          { label: 'Battery Charge', value: '-64.0 SEK', color: 'text-dsCoral' },
+          { label: 'Battery Wear', value: '-4.2 SEK', color: 'text-dsCoral' },
+        ],
+        audit: {
+          gridTariff: '0.62 SEK/kWh',
+          energyTax: '0.43 SEK/kWh',
+          vat: '25%',
+          batteryCycles: '0.30 cycles @ 14.0 SEK/cycle',
+          arbitrageNet: '+57.00 SEK net after wear',
+          exportAvg: '1.75 SEK/kWh'
+        },
+        series: [
+          { t: '00:00', ds: 6, grid: 9, imp: 2.2 },
+          { t: '02:00', ds: 24, grid: 38, imp: 4.9 },
+          { t: '04:00', ds: 56, grid: 82, imp: 6.1 },
+          { t: '06:00', ds: 74, grid: 108, imp: 3.0 },
+          { t: '08:00', ds: 86, grid: 126, imp: 1.8 },
+          { t: '10:00', ds: 92, grid: 138, imp: 1.2 },
+          { t: '12:00', ds: 96, grid: 146, imp: 0.9 },
+          { t: '14:00', ds: 104, grid: 158, imp: 1.5 },
+          { t: '16:00', ds: 116, grid: 174, imp: 2.4 },
+          { t: '18:00', ds: 128, grid: 189, imp: 2.8 },
+          { t: '20:00', ds: 136, grid: 198, imp: 1.9 },
+          { t: '22:00', ds: 140, grid: 201, imp: 1.3 },
+          { t: '24:00', ds: 142.10, grid: 203.30, imp: 1.1 },
+        ],
+        maxSlots: 13
+      },
+      '7d': {
+        label: '7D',
+        netCost: '-984.50',
+        inclWear: '-1012.80 incl. wear',
+        dsDelta: '-342.15',
+        savingsPct: 'SAVED 26%',
+        importKwh: '286.4',
+        exportKwh: '14.8',
+        ledActive: 10,
+        spot: '1.78',
+        allIn: '2.99',
+        evCostNum: 142.0,
+        evCostStr: '-142.0 SEK',
+        evKwhStr: '58.4 kWh',
+        evAvgStr: '2.43 SEK/kWh',
+        xAxis: ['D-6', 'D-5', 'D-3', 'D-1', 'NOW'],
+        ledger: [
+          { label: 'Grid Import', value: '-842.0 SEK', color: 'text-dsCoral' },
+          { label: 'Fixed fees', value: '-167.3 SEK', color: 'text-dsCoral' },
+          { label: 'Export Rev', value: '+24.8 SEK', color: 'text-dsEmerald' },
+          { label: 'Battery Charge', value: '-412.0 SEK', color: 'text-dsCoral' },
+          { label: 'Battery Wear', value: '-28.3 SEK', color: 'text-dsCoral' },
+        ],
+        audit: {
+          gridTariff: '0.62 SEK/kWh',
+          energyTax: '0.43 SEK/kWh',
+          vat: '25%',
+          batteryCycles: '2.02 cycles @ 14.0 SEK/cycle',
+          arbitrageNet: '+313.85 SEK net after wear',
+          exportAvg: '1.68 SEK/kWh'
+        },
+        series: [
+          { t: 'Fri', ds: 142, grid: 194, imp: 42 },
+          { t: 'Sat', ds: 268, grid: 364, imp: 36 },
+          { t: 'Sun', ds: 404, grid: 548, imp: 40 },
+          { t: 'Mon', ds: 562, grid: 760, imp: 48 },
+          { t: 'Tue', ds: 710, grid: 958, imp: 44 },
+          { t: 'Wed', ds: 842, grid: 1138, imp: 39 },
+          { t: 'Thu', ds: 984.5, grid: 1326.65, imp: 37 },
+        ],
+        maxSlots: 7
+      },
+      '30d': {
+        label: '30D',
+        netCost: '-4120.80',
+        inclWear: '-4232.80 incl. wear',
+        dsDelta: '-1384.20',
+        savingsPct: 'SAVED 25%',
+        importKwh: '1192',
+        exportKwh: '62.5',
+        ledActive: 10,
+        spot: '1.71',
+        allIn: '2.92',
+        evCostNum: 518.5,
+        evCostStr: '-518.5 SEK',
+        evKwhStr: '215.0 kWh',
+        evAvgStr: '2.41 SEK/kWh',
+        xAxis: ['W1', 'W2', 'W3', 'W4', 'NOW'],
+        ledger: [
+          { label: 'Grid Import', value: '-3512.8 SEK', color: 'text-dsCoral' },
+          { label: 'Fixed fees', value: '-717.0 SEK', color: 'text-dsCoral' },
+          { label: 'Export Rev', value: '+109.0 SEK', color: 'text-dsEmerald' },
+          { label: 'Battery Charge', value: '-1680.0 SEK', color: 'text-dsCoral' },
+          { label: 'Battery Wear', value: '-112.0 SEK', color: 'text-dsCoral' },
+        ],
+        audit: {
+          gridTariff: '0.62 SEK/kWh',
+          energyTax: '0.43 SEK/kWh',
+          vat: '25%',
+          batteryCycles: '8.00 cycles @ 14.0 SEK/cycle',
+          arbitrageNet: '+1272.20 SEK net after wear',
+          exportAvg: '1.74 SEK/kWh'
+        },
+        series: [
+          { t: 'W1', ds: 980, grid: 1310, imp: 290 },
+          { t: 'W2', ds: 1990, grid: 2650, imp: 305 },
+          { t: 'W3', ds: 3090, grid: 4120, imp: 318 },
+          { t: 'W4', ds: 4120.8, grid: 5505.0, imp: 279 },
+        ],
+        maxSlots: 4
+      },
+      custom: null
+    };
+
+    // =========================================================================
+    // CUSTOM RANGE GENERATOR
+    // =========================================================================
+    function formatShortDate(dateObj) {
+      const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+      const d = String(dateObj.getDate()).padStart(2, '0');
+      return `${months[dateObj.getMonth()]} ${d}`;
+    }
+
+    function buildCustomData(startStr, endStr) {
+      const start = new Date(startStr + 'T00:00:00');
+      const end = new Date(endStr + 'T00:00:00');
+      const days = Math.max(1, Math.round((end - start) / 86400000) + 1);
+
+      // Proportional realistic figures
+      const net = +(days * 141.6).toFixed(2);
+      const wear = +(days * 3.8).toFixed(2);
+      const inclWear = +(net + wear).toFixed(2);
+      const saved = +(net * 0.34).toFixed(2);
+      const gridTotal = +(net + saved).toFixed(2);
+      const savedPct = Math.round((saved / gridTotal) * 100);
+      const impKwh = +(days * 41.4).toFixed(1);
+      const expKwh = +(days * 2.1).toFixed(1);
+      const fixedFees = +(days * 23.9).toFixed(1);
+      const expRev = +(expKwh * 1.72).toFixed(1);
+      const gridImpCost = +(net - fixedFees + expRev).toFixed(1);
+      const battChg = +(days * 58.4).toFixed(1);
+      const evKwh = +(days * 8.4).toFixed(1);
+      const evCost = +(evKwh * 2.45).toFixed(1);
+
+      // Label formatting (e.g. "DEC 01–07" or "NOV 28–DEC 04")
+      const sameMonth = start.getMonth() === end.getMonth();
+      const label = sameMonth
+        ? `${formatShortDate(start)}–${String(end.getDate()).padStart(2, '0')}`
+        : `${formatShortDate(start)}–${formatShortDate(end)}`;
+
+      // Build series points (up to 10 points)
+      const steps = Math.min(days, 10);
+      const series = [];
+      for (let i = 0; i < steps; i++) {
+        const frac = steps === 1 ? 1 : i / (steps - 1);
+        const dt = new Date(start.getTime() + frac * (end.getTime() - start.getTime()));
+        const jitter = i === steps - 1 ? 1 : (0.94 + ((i * 17) % 11) * 0.01);
+        const dsVal = +((net * ((i + 1) / steps)) * jitter).toFixed(1);
+        const grVal = +((gridTotal * ((i + 1) / steps)) * jitter).toFixed(1);
+        series.push({
+          t: formatShortDate(dt),
+          ds: i === steps - 1 ? net : dsVal,
+          grid: i === steps - 1 ? gridTotal : grVal,
+          imp: +(34 + ((i * 13) % 16)).toFixed(1)
+        });
+      }
+
+      const midDate = new Date((start.getTime() + end.getTime()) / 2);
+      return {
+        label,
+        netCost: `-${net.toFixed(2)}`,
+        inclWear: `-${inclWear.toFixed(2)} incl. wear`,
+        dsDelta: `-${saved.toFixed(2)}`,
+        savingsPct: `SAVED ${savedPct}%`,
+        importKwh: `${impKwh}`,
+        exportKwh: `${expKwh}`,
+        ledActive: 10,
+        spot: '1.76',
+        allIn: '2.96',
+        evCostNum: evCost,
+        evCostStr: `-${evCost.toFixed(1)} SEK`,
+        evKwhStr: `${evKwh} kWh`,
+        evAvgStr: '2.45 SEK/kWh',
+        xAxis: [formatShortDate(start), formatShortDate(midDate), formatShortDate(end)],
+        ledger: [
+          { label: 'Grid Import', value: `-${gridImpCost} SEK`, color: 'text-dsCoral' },
+          { label: 'Fixed fees', value: `-${fixedFees} SEK`, color: 'text-dsCoral' },
+          { label: 'Export Rev', value: `+${expRev} SEK`, color: 'text-dsEmerald' },
+          { label: 'Battery Charge', value: `-${battChg} SEK`, color: 'text-dsCoral' },
+          { label: 'Battery Wear', value: `-${wear} SEK`, color: 'text-dsCoral' },
+        ],
+        audit: {
+          gridTariff: '0.62 SEK/kWh',
+          energyTax: '0.43 SEK/kWh',
+          vat: '25%',
+          batteryCycles: `${(days * 0.27).toFixed(2)} cycles @ 14.0 SEK/cycle`,
+          arbitrageNet: `+${(saved - wear).toFixed(2)} SEK net after wear`,
+          exportAvg: '1.72 SEK/kWh'
+        },
+        series,
+        maxSlots: steps
+      };
+    }
+
+    DATA.custom = buildCustomData('2026-12-01', '2026-12-07');
+
+    let currentTf = 'today';
+    let currentView = 'chart';
+    let currentPoints = [];
+
+    // =========================================================================
+    // VIEWPORT & TAB SWITCHING (Desktop/Mobile & Chart/Ledger)
+    // =========================================================================
+    function setViewport(mode) {
+      const shell = document.getElementById('preview-shell');
+      const btnDesktop = document.getElementById('btn-desktop');
+      const btnMobile = document.getElementById('btn-mobile');
+
+      const activeClasses = ['bg-dsAmber', 'text-slate-950', 'font-semibold'];
+      const inactiveClasses = ['text-slate-400', 'hover:text-slate-200', 'font-medium'];
+
+      if (mode === 'mobile') {
+        shell.classList.remove('max-w-[460px]');
+        shell.classList.add('max-w-[360px]');
+        btnMobile.classList.add(...activeClasses);
+        btnMobile.classList.remove(...inactiveClasses);
+        btnDesktop.classList.remove(...activeClasses);
+        btnDesktop.classList.add(...inactiveClasses);
+      } else {
+        shell.classList.remove('max-w-[360px]');
+        shell.classList.add('max-w-[460px]');
+        btnDesktop.classList.add(...activeClasses);
+        btnDesktop.classList.remove(...inactiveClasses);
+        btnMobile.classList.remove(...activeClasses);
+        btnMobile.classList.add(...inactiveClasses);
+      }
+    }
+
+    function setView(view) {
+      currentView = view;
+      const chartView = document.getElementById('view-chart');
+      const ledgerView = document.getElementById('view-ledger');
+      const tabChart = document.getElementById('tab-chart');
+      const tabLedger = document.getElementById('tab-ledger');
+
+      const activeTab = 'px-2.5 py-1 rounded-md text-[11px] font-bold transition-all bg-dsAmber text-slate-950 shadow-sm';
+      const inactiveTab = 'px-2.5 py-1 rounded-md text-[11px] font-medium transition-all text-slate-400 hover:text-slate-200';
+
+      if (view === 'ledger') {
+        chartView.classList.add('hidden');
+        ledgerView.classList.remove('hidden');
+        tabLedger.className = activeTab;
+        tabChart.className = inactiveTab;
+      } else {
+        ledgerView.classList.add('hidden');
+        chartView.classList.remove('hidden');
+        tabChart.className = activeTab;
+        tabLedger.className = inactiveTab;
+      }
+    }
+
+    // =========================================================================
+    // TIMEFRAME DROPDOWN & CUSTOM DATE PICKER
+    // =========================================================================
+    function toggleTimeframeMenu(e) {
+      e.stopPropagation();
+      document.getElementById('timeframe-menu').classList.toggle('hidden');
+    }
+
+    function toggleCustomPicker() {
+      const panel = document.getElementById('custom-picker-panel');
+      const chev = document.getElementById('custom-chevron');
+      const isHidden = panel.classList.toggle('hidden');
+      chev.textContent = isHidden ? '▾' : '▴';
+    }
+
+    function applyCustomRange() {
+      const startVal = document.getElementById('custom-start').value;
+      const endVal = document.getElementById('custom-end').value;
+      const errEl = document.getElementById('custom-error');
+
+      if (!startVal || !endVal || endVal < startVal) {
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+      DATA.custom = buildCustomData(startVal, endVal);
+      selectTimeframe('custom');
+    }
+
+    function selectTimeframe(tf) {
+      currentTf = tf;
+      document.getElementById('timeframe-menu').classList.add('hidden');
+
+      // Highlight active option
+      document.querySelectorAll('.tf-opt').forEach(btn => {
+        if (btn.dataset.tf === tf) {
+          btn.classList.add('text-dsAmber', 'font-semibold');
+          btn.classList.remove('text-slate-300');
+        } else {
+          btn.classList.remove('text-dsAmber', 'font-semibold');
+          btn.classList.add('text-slate-300');
+        }
+      });
+
+      renderAll();
+    }
+
+    // Close dropdown on outside click
+    document.addEventListener('click', () => {
+      document.getElementById('timeframe-menu').classList.add('hidden');
+    });
+
+    // =========================================================================
+    // SLIDE-UP AUDIT DRAWER
+    // =========================================================================
+    function openDrawer(focusSection = null) {
+      const drawer = document.getElementById('audit-drawer');
+      drawer.classList.remove('drawer-closed');
+      drawer.classList.add('drawer-open');
+
+      if (focusSection === 'ev') {
+        const evBox = document.getElementById('audit-ev-section');
+        if (evBox) {
+          evBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          evBox.classList.add('ring-1', 'ring-dsAmber');
+          setTimeout(() => evBox.classList.remove('ring-1', 'ring-dsAmber'), 1400);
+        }
+      }
+    }
+
+    function closeDrawer() {
+      const drawer = document.getElementById('audit-drawer');
+      drawer.classList.remove('drawer-open');
+      drawer.classList.add('drawer-closed');
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeDrawer();
+    });
+
+    // =========================================================================
+    // RENDER CARD DATA, LED BAR, CHART, LEDGER & DRAWER
+    // =========================================================================
+    function renderAll() {
+      const d = DATA[currentTf];
+
+      // Header & Hero KPI
+      document.getElementById('timeframe-label').textContent = d.label;
+      document.getElementById('kpi-net-cost').textContent = d.netCost;
+      document.getElementById('kpi-incl-wear').textContent = d.inclWear;
+      document.getElementById('kpi-ds-delta').textContent = d.dsDelta;
+      document.getElementById('kpi-savings-pct').textContent = d.savingsPct;
+      document.getElementById('kpi-import').textContent = d.importKwh;
+      document.getElementById('kpi-export').textContent = d.exportKwh;
+
+      // Footer Pills (Spot, All-in, EV)
+      document.getElementById('pill-spot').textContent = d.spot;
+      document.getElementById('pill-allin').textContent = d.allIn;
+
+      const evPill = document.getElementById('pill-ev');
+      const evIcon = document.getElementById('pill-ev-icon');
+      const evVal = document.getElementById('pill-ev-val');
+      evVal.textContent = d.evCostStr;
+
+      if (d.evCostNum > 0) {
+        evPill.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded bg-dsAmber/10 border border-dsAmber/40 text-[10px] text-amber-200 font-medium hover:bg-dsAmber/20 transition-colors';
+        evIcon.classList.remove('hidden');
+        evVal.className = 'font-semibold text-dsAmber';
+      } else {
+        evPill.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded bg-pillBg border border-slate-800 text-[10px] text-slate-500 font-medium hover:border-slate-600 transition-colors';
+        evIcon.classList.add('hidden');
+        evVal.className = 'font-semibold text-slate-400';
+      }
+
+      // Power Flow Style LED Bar (12 segments)
+      const ledBar = document.getElementById('led-bar');
+      ledBar.innerHTML = '';
+      for (let i = 0; i < 12; i++) {
+        const seg = document.createElement('span');
+        let colorClass = 'bg-slate-800';
+        if (i < d.ledActive) {
+          colorClass = 'bg-dsCoral/85';
+        } else if (i === 11 && parseFloat(d.exportKwh) > 0) {
+          colorClass = 'bg-dsEmerald';
+        }
+        seg.className = `h-1.5 flex-1 rounded-[1px] ${colorClass}`;
+        ledBar.appendChild(seg);
+      }
+
+      // Render Ledger Rows
+      const ledgerContainer = document.getElementById('ledger-rows');
+      ledgerContainer.innerHTML = d.ledger.map(row => `
+        <div class="flex items-center justify-between py-1 border-b border-slate-800/40 last:border-0">
+          <span class="text-slate-300">${row.label}</span>
+          <span class="${row.color} font-semibold tabular-nums">${row.value}</span>
+        </div>
+      `).join('');
+
+      // Render Audit Drawer (with dedicated EV Charging section)
+      document.getElementById('drawer-title').textContent = `FINANCIAL BREAKDOWN // ${d.label}`;
+      document.getElementById('drawer-footer-net').textContent = `NET: ${d.inclWear.replace(' incl. wear', '')} SEK`;
+      document.getElementById('drawer-content').innerHTML = `
+        <!-- Spot vs All-In -->
+        <div class="grid grid-cols-2 gap-2">
+          <div class="p-2 rounded bg-surface border border-slate-800">
+            <div class="text-[9px] text-slate-500 uppercase">AVG SPOT (IMP)</div>
+            <div class="text-sm font-bold text-slate-100 mt-0.5">${d.spot} <span class="text-[9px] text-slate-400">SEK/kWh</span></div>
+          </div>
+          <div class="p-2 rounded bg-surface border border-slate-800">
+            <div class="text-[9px] text-slate-500 uppercase">AVG ALL-IN (IMP)</div>
+            <div class="text-sm font-bold text-dsCyan mt-0.5">${d.allIn} <span class="text-[9px] text-slate-400">SEK/kWh</span></div>
+          </div>
+        </div>
+
+        <!-- Dedicated EV Charging Section -->
+        <div id="audit-ev-section" class="p-2.5 rounded bg-surface border border-slate-800 space-y-1.5 transition-all">
+          <div class="flex items-center justify-between">
+            <span class="text-[9px] text-dsAmber uppercase tracking-wider font-bold">⚡ EV CHARGING BREAKDOWN</span>
+            <span class="text-[10px] font-semibold ${d.evCostNum > 0 ? 'text-dsAmber' : 'text-slate-500'}">${d.evCostStr}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5 pt-1 text-[10px]">
+            <div class="bg-[#0e131a] rounded p-1.5 border border-slate-800/70">
+              <div class="text-[8.5px] text-slate-500 uppercase">ENERGY</div>
+              <div class="font-semibold text-slate-200 mt-0.5">${d.evKwhStr}</div>
+            </div>
+            <div class="bg-[#0e131a] rounded p-1.5 border border-slate-800/70">
+              <div class="text-[8.5px] text-slate-500 uppercase">AVG RATE</div>
+              <div class="font-semibold text-dsCyan mt-0.5">${d.evAvgStr}</div>
+            </div>
+            <div class="bg-[#0e131a] rounded p-1.5 border border-slate-800/70">
+              <div class="text-[8.5px] text-slate-500 uppercase">SHARE</div>
+              <div class="font-semibold text-slate-200 mt-0.5">${d.evCostNum > 0 ? Math.round((parseFloat(d.evKwhStr) / parseFloat(d.importKwh)) * 100) + '%' : '0%'}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tariff & Battery Wear -->
+        <div class="p-2.5 rounded bg-surface border border-slate-800 space-y-1.5">
+          <div class="text-[9px] text-slate-400 uppercase tracking-wider font-semibold mb-1">TARIFF &amp; ARBITRAGE AUDIT</div>
+          <div class="flex justify-between"><span class="text-slate-400">Grid Transfer Fee</span><span class="text-slate-200">${d.audit.gridTariff}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Energy Tax &amp; VAT</span><span class="text-slate-200">${d.audit.energyTax} · ${d.audit.vat}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Battery Wear Model</span><span class="text-dsCoral">${d.audit.batteryCycles}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Arbitrage Net</span><span class="text-dsEmerald font-semibold">${d.audit.arbitrageNet}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Avg Export Price</span><span class="text-dsEmerald">${d.audit.exportAvg}</span></div>
+        </div>
+      `;
+
+      // Render SVG Chart
+      renderChart(d);
+    }
+
+    // =========================================================================
+    // SVG CHART RENDERER & INTERACTIVE SCRUBBER
+    // =========================================================================
+    function renderChart(d) {
+      const W = 420;
+      const H = 110;
+      const padL = 10;
+      const padR = 10;
+      const padT = 14;
+      const padB = 10;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+
+      // Update X-Axis labels
+      const xAxisEl = document.getElementById('chart-xaxis');
+      xAxisEl.innerHTML = d.xAxis.map(lbl => `<span>${lbl}</span>`).join('');
+
+      const maxVal = Math.max(...d.series.map(p => p.grid)) * 1.12;
+      const maxImp = Math.max(...d.series.map(p => p.imp)) || 1;
+      const denom = Math.max(d.maxSlots - 1, d.series.length - 1, 1);
+
+      currentPoints = d.series.map((pt, idx) => {
+        const x = padL + (idx / denom) * plotW;
+        const yDs = padT + plotH - (pt.ds / maxVal) * plotH;
+        const yGrid = padT + plotH - (pt.grid / maxVal) * plotH;
+        const barH = Math.max(3, (pt.imp / maxImp) * 28);
+        return { ...pt, x, yDs, yGrid, barH };
+      });
+
+      // Build Paths
+      const dsPath = currentPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.yDs.toFixed(1)}`).join(' ');
+      const gridPath = currentPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.yGrid.toFixed(1)}`).join(' ');
+
+      // Area between DS and Grid-only
+      const areaTop = currentPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.yGrid.toFixed(1)}`).join(' ');
+      const areaBot = [...currentPoints].reverse().map(p => `L ${p.x.toFixed(1)} ${p.yDs.toFixed(1)}`).join(' ');
+      const areaPath = `${areaTop} ${areaBot} Z`;
+
+      document.getElementById('svg-ds-line').setAttribute('d', dsPath);
+      document.getElementById('svg-grid-line').setAttribute('d', gridPath);
+      document.getElementById('svg-area').setAttribute('d', areaPath);
+
+      // Hourly Import Bars along bottom
+      const barsG = document.getElementById('svg-bars');
+      const barW = Math.min(8, Math.max(3, (plotW / denom) * 0.42));
+      barsG.innerHTML = currentPoints.map(p => `
+        <rect x="${(p.x - barW / 2).toFixed(1)}" y="${(H - padB - p.barH).toFixed(1)}"
+              width="${barW.toFixed(1)}" height="${p.barH.toFixed(1)}"
+              rx="1" fill="#f87171" fill-opacity="0.35" />
+      `).join('');
+    }
+
+    // Interactive Scrubbing (Mouse & Touch)
+    const chartContainer = document.getElementById('chart-container');
+    const scrubGroup = document.getElementById('svg-scrub');
+    const scrubLine = document.getElementById('scrub-line');
+    const scrubDotDs = document.getElementById('scrub-dot-ds');
+    const scrubDotGrid = document.getElementById('scrub-dot-grid');
+    const scrubReadout = document.getElementById('scrub-readout');
+    const chartTitle = document.getElementById('chart-title');
+
+    function handleScrub(clientX) {
+      if (!currentPoints.length) return;
+      const rect = chartContainer.getBoundingClientRect();
+      const relX = ((clientX - rect.left) / rect.width) * 420;
+
+      // Find nearest point
+      let nearest = currentPoints[0];
+      let minDist = Infinity;
+      for (const pt of currentPoints) {
+        const dist = Math.abs(pt.x - relX);
+        if (dist < minDist) {
+          minDist = dist;
+          nearest = pt;
+        }
+      }
+
+      scrubGroup.classList.remove('hidden');
+      scrubLine.setAttribute('x1', nearest.x);
+      scrubLine.setAttribute('x2', nearest.x);
+      scrubDotDs.setAttribute('cx', nearest.x);
+      scrubDotDs.setAttribute('cy', nearest.yDs);
+      scrubDotGrid.setAttribute('cx', nearest.x);
+      scrubDotGrid.setAttribute('cy', nearest.yGrid);
+
+      chartTitle.classList.add('hidden');
+      scrubReadout.classList.remove('hidden');
+      scrubReadout.textContent = `${nearest.t} · DS -${nearest.ds.toFixed(0)} / GRID -${nearest.grid.toFixed(0)} SEK`;
+    }
+
+    function clearScrub() {
+      scrubGroup.classList.add('hidden');
+      scrubReadout.classList.add('hidden');
+      chartTitle.classList.remove('hidden');
+    }
+
+    chartContainer.addEventListener('mousemove', e => handleScrub(e.clientX));
+    chartContainer.addEventListener('mouseleave', clearScrub);
+    chartContainer.addEventListener('touchstart', e => {
+      if (e.touches[0]) handleScrub(e.touches[0].clientX);
+    }, { passive: true });
+    chartContainer.addEventListener('touchmove', e => {
+      if (e.touches[0]) handleScrub(e.touches[0].clientX);
+    }, { passive: true });
+    chartContainer.addEventListener('touchend', clearScrub);
+
+    // Initialize on load
+    window.onload = () => {
+      renderAll();
+    };
+  </script>
+</body>
+</html>

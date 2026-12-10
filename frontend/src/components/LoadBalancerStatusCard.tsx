@@ -14,7 +14,7 @@ import { useStaleSelfHeal } from '../lib/useStaleSelfHeal'
 import { displayTimeZone } from '../lib/timezone'
 import { DEFAULT_PANEL_HOURS } from '../lib/loadBalancerPanel'
 
-// eslint-disable-next-line react-refresh/only-export-components -- pure data, reused by PowerFlowTabs
+// eslint-disable-next-line react-refresh/only-export-components -- pure data, reused by the Dashboard cards
 export const STATE_LABELS: Record<string, string> = {
     disabled: 'Disabled',
     idle: 'Within Limits',
@@ -24,7 +24,7 @@ export const STATE_LABELS: Record<string, string> = {
     stale_fallback: 'Sensor Stale',
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- pure data, reused by PowerFlowTabs
+// eslint-disable-next-line react-refresh/only-export-components -- pure data, reused by the Dashboard cards
 export const EV_STATE_LABELS: Record<string, string> = {
     idle: 'Idle',
     throttling: 'Throttling',

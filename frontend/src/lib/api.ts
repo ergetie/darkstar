@@ -149,6 +149,10 @@ export type ConfigResponse = {
         energy_tax_sek?: number
         supplier_markup_sek_kwh?: number
     }
+    battery_economics?: {
+        /** Estimated degradation cost per kWh cycled (battery wear). */
+        battery_cycle_cost_kwh?: number
+    }
     input_sensors?: {
         vacation_mode?: string
     }
@@ -1392,6 +1396,8 @@ export type EnergyRangeResponse = {
     battery_wear_cost_sek: number
     net_cost_incl_wear_sek: number
     slot_count: number
+    /** Slots per component (key `ev` for the EV charger) whose device kWh above is a 0 placeholder; absent on older backends. */
+    unmeasured_slots_by_component?: Record<string, number>
     error?: string
 }
 

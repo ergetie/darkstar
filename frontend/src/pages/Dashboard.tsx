@@ -13,14 +13,18 @@ import {
 } from '../lib/api'
 import type { ScheduleSlot } from '../lib/types'
 import { isToday, isTomorrow, ymdLocal } from '../lib/time'
-import PowerFlowTabs from '../components/PowerFlowTabs'
+import PowerFlowPanel from '../components/PowerFlowPanel'
+import DashboardBento from '../components/DashboardBento'
+import LoadBalancerCard from '../components/LoadBalancerCard'
+import EvCard from '../components/EvCard'
 import { computeHouseKw } from '../components/PowerFlowHouse'
 import CommandBar from '../components/CommandBar'
 import BatteryStrategyCard from '../components/BatteryStrategyCard'
-import { GridDomain, ResourcesDomain } from '../components/CommandDomains'
+import GridFinancialCard from '../components/gridFinancial/GridFinancialCard'
 import { useSocket, useSocketStatus } from '../lib/hooks'
 import { useToast } from '../lib/useToast'
 import { useEvChargers } from '../lib/useEvChargers'
+import { useLoadBalancerStatus } from '../lib/useLoadBalancerStatus'
 import type { EvLiveReading } from '../components/evNodeView'
 
 type PlannerMeta = {
@@ -140,6 +144,7 @@ export default function Dashboard() {
 
     const { toast } = useToast()
 
+    const loadBalancer = useLoadBalancerStatus()
     const { chargers: evChargerStatuses, refresh: refreshEvChargers } = useEvChargers(systemFlags.hasEvCharger)
     const evAwaitingPlugInIds = useMemo(
         () => evChargerStatuses.filter((c) => c.assumed_plugged).map((c) => c.id),
@@ -473,7 +478,7 @@ export default function Dashboard() {
     const slotsOverride = useChartSlots(localSchedule, historySlots)
 
     return (
-        <main className="mx-auto max-w-[1400px] px-4 pb-24 pt-6 sm:px-6 lg:pt-8 space-y-4">
+        <main className="mx-auto max-w-[var(--page-max)] px-4 pb-24 pt-6 sm:px-6 lg:pt-8 space-y-4">
             {/* Banners */}
             {lastError && (
                 <motion.div
@@ -690,29 +695,28 @@ export default function Dashboard() {
             </motion.div>
 
             {/* Row 3: Bento Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.3fr)_minmax(0,0.85fr)] gap-6">
-                {/* Cell 1: GridDomain (rows 1-2, col 1) */}
-                <motion.div
-                    className="h-full lg:row-span-2"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                >
-                    <GridDomain
+            <DashboardBento
+                showLoadBalancer={loadBalancer.available}
+                showEv={systemFlags.hasEvCharger}
+                gridFinancial={
+                    <GridFinancialCard
                         netCost={todayStats?.netCost ?? null}
                         importKwh={todayStats?.gridImport ?? null}
                         exportKwh={todayStats?.gridExport ?? null}
                         hasEvCharger={systemFlags.hasEvCharger}
+                        config={config}
                     />
-                </motion.div>
-
-                {/* Cell 2: PowerFlowTabs (row 1, col 2) */}
-                <motion.div className="h-full" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-                    <PowerFlowTabs
+                }
+                powerFlow={
+                    <PowerFlowPanel
                         systemConfig={config}
                         data={{
                             solar: {
                                 kw: livePower.pv_kw ?? 0,
                                 todayKwh: todayStats?.pvProduction ?? undefined,
+                                forecastKwh: todayStats?.pvForecast ?? null,
+                                sourceLabel: pvSourceLabel,
+                                sourceActive: pvPersonalized,
                             },
                             battery: { kw: livePower.battery_kw ?? 0, soc: soc ?? 50 },
                             grid: {
@@ -728,6 +732,7 @@ export default function Dashboard() {
                                     managedLoadNodeIds,
                                 ),
                                 todayKwh: todayStats?.loadConsumption ?? undefined,
+                                avgKwh: todayStats?.baseLoadAvgDaily ?? null,
                             },
                             water: { kw: livePower.water_kw ?? 0, todayKwh: waterToday?.kwh },
                             ev: { kw: livePower.ev_kw ?? 0 },
@@ -736,15 +741,10 @@ export default function Dashboard() {
                             evChargerStatuses: evChargerStatuses,
                         }}
                     />
-                </motion.div>
-
-                {/* Cell 3: BatteryStrategyCard (rows 1-2, col 3) */}
-                <motion.div
-                    className="h-full lg:row-span-2"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                >
+                }
+                battery={
                     <BatteryStrategyCard
+                        className="h-full"
                         soc={soc}
                         socTarget={currentSlotTarget}
                         batteryCapacity={batteryCapacity}
@@ -753,28 +753,10 @@ export default function Dashboard() {
                         priceOutlook={priceOutlook}
                         currentAction={currentAction}
                     />
-                </motion.div>
-
-                {/* Cell 4: ResourcesDomain (row 2, col 2) */}
-                <motion.div className="h-full" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-                    <ResourcesDomain
-                        pvActual={todayStats?.pvProduction ?? null}
-                        pvForecast={todayStats?.pvForecast ?? null}
-                        pvSourceLabel={pvSourceLabel}
-                        pvSourceActive={pvPersonalized}
-                        loadActual={todayStats?.loadConsumption ?? null}
-                        loadAvg={todayStats?.baseLoadAvgDaily ?? null}
-                        waterKwh={todayStats?.waterHeating ?? null}
-                        evChargingKwh={todayStats?.evCharging ?? null}
-                        hasSolar={systemFlags.hasSolar}
-                        hasBattery={systemFlags.hasBattery}
-                        hasWaterHeater={systemFlags.hasWaterHeater}
-                        hasEvCharger={systemFlags.hasEvCharger}
-                        batteryCapacity={batteryCapacity}
-                        config={config}
-                    />
-                </motion.div>
-            </div>
+                }
+                loadBalancer={<LoadBalancerCard status={loadBalancer.liveStatus} className="h-full" />}
+                ev={<EvCard config={config} loadBalancing={loadBalancer.status} className="h-full" />}
+            />
         </main>
     )
 }

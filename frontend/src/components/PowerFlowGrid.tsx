@@ -3,7 +3,7 @@ import type { Ref } from 'react'
 /**
  * PowerFlowGrid.tsx
  *
- * Blueprint backdrop of the Dashboard power-flow card (Flow tab only): ONE grid, every line equally
+ * Blueprint backdrop of the Dashboard power-flow card: ONE grid, every line equally
  * bright, a small "+" at every mark crossing. The grid is derived from the schematic's layout:
  * the marks sit on the central bus line at every column centre and midway between (mark pitch =
  * column spacing / 2), and the minor cells divide that pitch evenly (cell as close to GRID_TARGET_CELL
