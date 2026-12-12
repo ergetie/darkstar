@@ -216,27 +216,11 @@ The final Review & readiness step SHALL include a clearly labeled installation-s
 - **AND** a failed final save keeps onboarding incomplete and displays the existing save error
 
 ### Requirement: Fuse protection step
-The Fuse protection step SHALL explain what fuse protection does and offer a toggle bound to `load_balancing.enabled`. With the toggle off, the step SHALL hide every fuse section and show one line stating that Darkstar still keeps the plan under the main fuse and the maximum grid import but cannot react to live house load. With it on, the step SHALL show the grid fuse section and the additional fuse sections, all editing `load_balancing.protection_points` in the same shape the Settings editor writes, with at most 4 points.
-
-The grid fuse section SHALL show the rating read-only from `system.grid.main_fuse_a` ("rating from My system"), L1, L2 and L3 entity pickers (labels in the phase colours, with live value and suggestions), the import sign and the fuse type. The grid fuse is the point with position `grid`; when there is none, the point with id `main` that the boot migration creates is used as it is (its own rating is shown and its position is kept); when neither exists the step creates `main` with position `grid`. Each additional fuse section SHALL have name, rating, position, L1 to L3 pickers, a note that power sensors (W/kW) are converted to amps with the grid voltage, device toggles and a Remove action. An "Add another fuse (up to 4)" action SHALL add a point until the limit and a note SHALL state that L1, L2 and L3 must be the same physical phases on every fuse and that margin, ramp-up and give-way order are in Settings.
-
-"Devices behind this fuse" toggles SHALL list the enabled EV chargers, water heaters and battery grid charging configured in earlier steps and SHALL write the point's `not_carried` (keys `charger:<id>`, `shed:<id>`, `battery`); a ticked device is carried.
+The Fuse protection step SHALL explain what fuse protection does and offer a toggle bound to `load_balancing.enabled`. With the toggle off, the step SHALL hide every fuse section and show one line on what Darkstar still does without it. With it on, the step SHALL show the grid fuse section and the additional fuse sections, all editing `load_balancing.protection_points` in the same shape the Settings editor writes, with at most 4 points.
 
 #### Scenario: Toggle off
 - **WHEN** `load_balancing.enabled` is false
-- **THEN** only the explanation, the toggle and the one-line consequence are shown and Next is allowed
-
-#### Scenario: Grid fuse rating
-- **WHEN** the grid section is shown for a point with position `grid`
-- **THEN** the rating is the `system.grid.main_fuse_a` value and cannot be edited there
-
-#### Scenario: Migrated point
-- **WHEN** the config holds the migrated point `main` with position `unspecified` and no grid point
-- **THEN** that point is the grid fuse section, its sensors are shown and its position and rating are not changed
-
-#### Scenario: Device not carried
-- **WHEN** the user unticks a water heater for the house fuse
-- **THEN** its `shed:<id>` key is in that point's `not_carried`
+- **THEN** only the explanation, the toggle and one line stating that Darkstar still keeps the plan under the main fuse and the maximum grid import but cannot react to live house load are shown, and Next is allowed
 
 #### Scenario: Validation
 - **WHEN** load balancing is on and a point lacks an L1, L2 or L3 sensor, or an additional fuse has no valid rating or name
@@ -246,8 +230,61 @@ The grid fuse section SHALL show the rating read-only from `system.grid.main_fus
 - **WHEN** the step is completed
 - **THEN** `load_balancing.enabled` and `load_balancing.protection_points` are saved with the step and listed in the final review's changed values
 
+### Requirement: Fuse protection step grid fuse section
+The grid fuse section SHALL show the rating read-only from `system.grid.main_fuse_a` ("rating from My system"), L1, L2 and L3 entity pickers (labels in the phase colours, with live value and suggestions), the import sign and the fuse type. The grid fuse SHALL be the point with position `grid`; when there is none, the point with id `main` that the boot migration creates SHALL be used as it is; when neither exists the step SHALL create `main` with position `grid`.
+
+#### Scenario: Grid fuse rating
+- **WHEN** the grid section is shown for a point with position `grid`
+- **THEN** the rating is the `system.grid.main_fuse_a` value and cannot be edited there
+
+#### Scenario: Migrated point
+- **WHEN** the config holds the migrated point `main` with position `unspecified` and no grid point
+- **THEN** that point is the grid fuse section, its own rating and sensors are shown and its position and rating are not changed
+
+#### Scenario: No point yet
+- **WHEN** load balancing is turned on and the config holds no grid point and no `main` point
+- **THEN** the step creates the point `main` with position `grid` and shows it as the grid fuse section
+
+### Requirement: Fuse protection step additional fuses
+Each additional fuse section SHALL have name, rating, position, L1 to L3 pickers, a note that power sensors (W/kW) are converted to amps with the grid voltage, device toggles and a Remove action. An "Add another fuse (up to 4)" action SHALL add a point until the limit. A note SHALL state that L1, L2 and L3 must be the same physical phases on every fuse and that margin, ramp-up and give-way order are in Settings.
+
+#### Scenario: Fuse limit reached
+- **WHEN** 4 points exist
+- **THEN** the "Add another fuse (up to 4)" action is disabled
+
+#### Scenario: Remove fuse
+- **WHEN** the user removes an additional fuse
+- **THEN** its point is gone from `load_balancing.protection_points` and the grid fuse is kept
+
+### Requirement: Fuse protection step devices behind each fuse
+"Devices behind this fuse" toggles SHALL list the enabled EV chargers, water heaters and battery grid charging configured in earlier steps and SHALL write the point's `not_carried` with the keys `charger:<id>`, `shed:<id>` and `battery`. A ticked device SHALL be carried.
+
+#### Scenario: Device not carried
+- **WHEN** the user unticks a water heater for the house fuse
+- **THEN** its `shed:<id>` key is in that point's `not_carried`
+
+#### Scenario: Device carried
+- **WHEN** the user ticks the battery for the house fuse
+- **THEN** `battery` is not in that point's `not_carried`
+
 ### Requirement: Fuse protection step fills the give-way order
-When load balancing is on, the Fuse protection step SHALL append to `load_balancing.give_way_order` every EV charger, water heater and battery grid charging (when the system has a battery) that is configured in earlier steps, carried by at least one fuse and not yet in the list, in the order battery grid charging, water heaters (shed), binary EV chargers (shed), current-type EV chargers, each group in configuration order. Entries SHALL have the shape the Settings give-way editor writes, including a `load_balancing.loads` entry for each shed device that has none. Entries and loads the user already has SHALL be kept unchanged and in their position; the step SHALL NOT remove or reorder anything. A device unticked on every fuse SHALL NOT be added. The step SHALL show one line with the resulting order, turned down first to last, and a pointer to reorder it in Settings → Load Balancing. Changes SHALL be saved with the step and listed in the final review's changed values.
+When load balancing is on, the Fuse protection step SHALL append to `load_balancing.give_way_order` every EV charger, water heater and battery grid charging (when the system has a battery) that is configured in earlier steps, carried by at least one fuse and not yet in the list. The step SHALL NOT remove or reorder existing entries or loads. It SHALL show the resulting order as one line. Changes SHALL be saved with the step and listed in the final review's changed values.
+
+#### Scenario: Append order by group
+- **WHEN** the order is empty and the system has a battery, a water heater, a binary EV charger and a current-type EV charger, all carried
+- **THEN** they are appended as battery grid charging, water heater (shed), binary charger (shed), current-type charger, each group in configuration order
+
+#### Scenario: Entry shape and loads
+- **WHEN** a shed device without a `load_balancing.loads` entry is appended
+- **THEN** its give-way entry has the shape the Settings give-way editor writes and a `loads` entry is created for it
+
+#### Scenario: Order line
+- **WHEN** load balancing is on and devices are carried
+- **THEN** the step shows the order as one line, turned down first to last, with the pointer to Settings → Load Balancing
+
+#### Scenario: Nothing carried
+- **WHEN** load balancing is on and no device is behind a fuse
+- **THEN** the line states that nothing is turned down, with the same pointer
 
 #### Scenario: Wizard-only setup
 - **WHEN** load balancing is on, one `type: current` charger and one water heater are configured and carried, and the order is empty

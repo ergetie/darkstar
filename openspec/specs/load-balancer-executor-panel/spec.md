@@ -44,14 +44,26 @@ The panel SHALL show one row per protection point (up to four): the LED telemetr
 - **THEN** every point chart and device lane SHALL show that range, and the selector SHALL appear once, in the first row
 
 ### Requirement: History chart
-Each point row SHALL draw the history of its three phases in an SVG chart: a line per phase with the average to peak band behind it, the rating line and the ramp-up target line (from the configured target margin) and the heat action level (from the point's safety percentage), zones instead of status colours (tint above the rating, a faint band between target and rating, glow on line segments over the rating), relief periods shaded and labelled with the largest relief amps, missing or stale samples as hatched NO DATA gaps that break the lines, and live values at the end of the lines. Glow SHALL appear only in dark mode.
+Each point row SHALL draw the history of its three phases in an SVG chart: a line per phase with the average to peak band behind it, the rating line, the ramp-up target line from the configured target margin, the heat action level from the point's safety percentage and live values at the end of the lines. Load levels SHALL be shown as zones, not status colours. Glow SHALL appear only in dark mode.
 
 #### Scenario: Thresholds from the data
 - **WHEN** the target margin is 80 % and a point's safety percentage is 70 %
 - **THEN** the chart SHALL draw the target line at 80 % of the rating and label the heat strip with an action level of 70 %
 
+#### Scenario: Zones
+- **WHEN** a phase rose above the target line and later above the rating, in dark mode
+- **THEN** the band between target and rating SHALL be faintly tinted, the area above the rating SHALL be tinted, and only the line segments over the rating SHALL glow
+
+#### Scenario: No glow in light mode
+- **WHEN** the same history is shown in light mode
+- **THEN** the zones SHALL be tinted and no line segment SHALL glow
+
+#### Scenario: Relief period
+- **WHEN** the balancer gave relief on a point for a period, at most 6 A
+- **THEN** that period SHALL be shaded and labelled with 6 A
+
 #### Scenario: Gaps
-- **WHEN** readings were missing for a period
+- **WHEN** readings were missing or stale for a period
 - **THEN** the lines SHALL break, the period SHALL be hatched and labelled NO DATA, and nothing SHALL be drawn as zero
 
 ### Requirement: Heat strip
@@ -69,7 +81,7 @@ Pointing at (mouse) or touching a chart or a lane SHALL show a vertical crosshai
 - **THEN** a crosshair SHALL be drawn at that time in every chart and lane and the tooltip SHALL show the sample nearest to it
 
 ### Requirement: Device action lanes
-Below the point rows the panel SHALL show one lane per balancer device with samples, aligned to the charts' time axis and range: for an EV charger the stepped applied setpoint, the dashed planned target, the faint measured draw, segments where the setpoint is below the plan highlighted, 1-phase relief segments tagged "1P L<n>" and fail-safe or paused periods hatched; for a shed load a bar (mint on, grey off, coral shed by the balancer); for the battery the stepped cap against the planned grid charge. Each lane SHALL be labelled with the device name. Lanes SHALL be omitted when no device has history.
+Below the point rows the panel SHALL show one lane per balancer device with samples, labelled with the device name and aligned to the charts' time axis and range. An EV charger lane SHALL show the stepped applied setpoint, the dashed planned target and the faint measured draw. A shed load lane SHALL show an on/off bar. The battery lane SHALL show the stepped cap against the planned grid charge. Lanes SHALL be omitted when no device has history.
 
 #### Scenario: Cut charger
 - **WHEN** the setpoint was 10 A while 16 A was planned
@@ -78,6 +90,18 @@ Below the point rows the panel SHALL show one lane per balancer device with samp
 #### Scenario: One phase relief
 - **WHEN** a charger was held to one phase on L1
 - **THEN** the stretch SHALL be tagged 1P L1
+
+#### Scenario: Fail-safe or paused charger
+- **WHEN** a charger was in fail-safe or paused for a period
+- **THEN** that period of its lane SHALL be hatched
+
+#### Scenario: Shed load bar
+- **WHEN** a water heater was on, then shed by the balancer, then off
+- **THEN** its bar SHALL be mint, then coral, then grey
+
+#### Scenario: No device history
+- **WHEN** no balancer device has samples in the range
+- **THEN** no device lanes SHALL be shown
 
 ### Requirement: Give-way strip
 The bottom of the panel SHALL list the controlled devices in give-way order as chips: the battery as "grid charge cap / planned kW", a shed load as "ON or OFF · X kW (sensor, configured or worst case)", a charger as "planned→setpoint A · draws X A" with a "1P L<n>" tag, and the fail-safe when active. Cut, throttled or shed chips SHALL be highlighted. Each chip SHALL show its reason in a popover on hover, on keyboard focus and on tap.

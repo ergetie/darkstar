@@ -45,6 +45,15 @@ repos:
         files: ^profiles/.*\.yaml$
         exclude: ^profiles/schema\.yaml$
         pass_filenames: true
+      # Every main spec must pass strict validation; archives that merge
+      # over-long requirements into openspec/specs/ are blocked here.
+      - id: openspec-validate
+        name: OpenSpec specs (strict)
+        entry: openspec validate --specs --strict --no-interactive
+        language: node
+        additional_dependencies: ['@fission-ai/openspec@2.2.0']
+        files: ^openspec/specs/
+        pass_filenames: false
       - id: eslint-frontend
         name: ESLint + Prettier (frontend)
         entry: bash -c 'cd frontend && npx eslint --fix --max-warnings 0 --no-warn-ignored "${@#frontend/}"' --

@@ -66,11 +66,27 @@ Readiness SHALL run a fresh isolated planner calculation and pass when a plan wi
 - **THEN** readiness SHALL calculate its own fresh result without publishing a live schedule or involving the executor
 
 ### Requirement: Protection point sensor checks
-When `load_balancing.enabled` is true, readiness SHALL check the L1, L2 and L3 sensor of every protection point and report one check per sensor, group `load_balancing`, with a message that starts with the point name and L1/L2/L3. A sensor SHALL fail when not selected, missing in Home Assistant, unavailable or non-numeric, or reporting a unit that is not A, W or kW (a unit chosen in `sensor_unit_overrides` counts); it SHALL warn when Home Assistant reports no unit and none is chosen (with the set-unit action), and when its last report is older than `load_balancing.sensor_stale_after_s`; otherwise it SHALL pass. When load balancing is on with no point the check `load_balancing` SHALL fail; when it is off that check SHALL be `skipped`.
+When `load_balancing.enabled` is true, readiness SHALL check the L1, L2 and L3 sensor of every protection point and report one check per sensor, group `load_balancing`, with a message that starts with the point name and L1/L2/L3. A sensor that cannot be read in A, W or kW SHALL fail, a readable sensor that is unitless or stale SHALL warn, and any other sensor SHALL pass. A unit chosen in `sensor_unit_overrides` SHALL count as the sensor's unit.
 
 #### Scenario: Missing sensor named by point
 - **WHEN** the house point has no L2 sensor selected
 - **THEN** a check with status `fail` and a message starting "House L2" is returned and `ready` is `false`
+
+#### Scenario: Unreadable sensor
+- **WHEN** a point sensor is missing in Home Assistant, unavailable or non-numeric
+- **THEN** its check is `fail`
+
+#### Scenario: Unsupported unit
+- **WHEN** a point sensor reports the unit V
+- **THEN** its check is `fail`
+
+#### Scenario: Healthy sensor
+- **WHEN** a point sensor is numeric, reports A, W or kW (or has W or kW chosen) and reported within `load_balancing.sensor_stale_after_s`
+- **THEN** its check is `pass`
+
+#### Scenario: No protection point
+- **WHEN** load balancing is on and no protection point is configured
+- **THEN** the check `load_balancing` is `fail`
 
 #### Scenario: Stale sensor
 - **WHEN** a point sensor last reported 95 s ago and the stale limit is 30 s
