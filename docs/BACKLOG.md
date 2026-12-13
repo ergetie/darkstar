@@ -43,12 +43,6 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🐛 Fixes
 
-#### [Executor] Min SoC 0% Becomes A 50% Discharge Floor
-
-**Goal:** A planned SoC target of 0% reaches the executor as 0%, not 50%.
-
-**Notes:** GitHub #6 (Sungrow, min_soc_percent 0). `executor/engine.py:2867` reads `int(slot_data.get("soc_target_percent", ...) or 50)`; 0 is falsy, so discharge slots (target = min_soc 0) get 50. Once live SoC ≤ 50, `executor/controller.py:293` switches discharge slots to idle (max discharge 10 W). Confirmed in the reporter's bundle (2026-11-27: discharge down to 50.5%, then idle every minute while the plan said 3–3.9 kW discharge, `execution_log.planned_soc_target` = 50). Affects every inverter with min SoC 0%; present since 6a9f2c44 (Dec 2025). Same `or 50` pattern on `soc_projected` (lines 2868-2870). Fix: default only when the value is missing/None, keep a real 0; test a 0% target slot. Workaround given to reporter: min SoC 1%. Refs #6.
-
 #### [Planner/Executor] Block Battery Discharge While the Water Heater Heats
 
 **Goal:** The water heater must never run on battery power, the same as the EV.
@@ -61,15 +55,47 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 #### [Planner] Upgrade PuLP 3.3.2 → 4.x
 
-**Goal:** Move the Kepler solver to PuLP 4.x (4.3.1 latest, 4.0 released Oct 2026) and drop the deprecated 3.x API.
+**Goal:** Move the Kepler solver to PuLP 4.x (4.3.1 latest, 4.0 released Sep 2026) with a solver that gives correct plans multi-threaded.
 
-**Notes:** PuLP 3.3.2 emits 4.0-compat DeprecationWarnings: `LpVariable.dicts` (29 uses in `planner/solver/kepler.py`, use `prob.add_variable_dicts`) and dict-style `LpProblem.constraints` access (`tests/planner/test_water_partial_slot_credit.py`). Before upgrading, check the 4.x changelog for breaking changes and whether the bundled CBC version changes; compare plans and solve times on archived prod inputs (`data/plan_archive`) old vs new. Adds/changes a dependency, so it needs the user's OK.
+**Notes:** Blocked: do not upgrade with cbcbox CBC (replay below). Stay on 3.3.2 until a solver passes the replay.
+
+- **Breaking API (checked on an installed 4.3.1):** `LpVariable.dicts` (29 uses in `kepler.py`) and direct `LpVariable(...)` (5) are removed → `prob.add_variable_dicts` / `prob.add_variable`. `PULP_CBC_CMD`, `LpStatus` and the `LpStatus*` constants are removed → `COIN_CMD`, `stats = prob.solve(...)`, `LpSolveStatus`. `prob.constraints` became a method. Affected tests: `test_solver_threads`, `test_solver_time_limit`, `test_water_flow_formulation`, `test_kepler_solver_errors`, `test_water_partial_slot_credit`.
+- **No bundled solver:** needs `pulp[cbc]` (cbcbox 2.929, reports "Devel (unstable)") or another extra, plus new core dep `orloge`. Today's bundled CBC is 2.10.3 (2019). New deps need the user's OK.
+- **Time-limit status:** 4.x reports `TimeLimit` (not `Optimal`) with `has_solution=True` and still returns the plan. `kepler.py` only builds a plan when status is `Optimal` (~1303) and raises `SOLVER_TIMEOUT` otherwise, so the port must accept any run that has a solution. Prod: 178 of 624 archived runs (29%) hit the 90 s limit.
+- **Replay 2026-12-09:** 40 prod `plan_archive` runs (all dates, all hours, 15 archived time-limit hits, EV plugged and not), PuLP 3.3.2 vs 4.3.1 + cbcbox, 4 threads each, run one after the other. 28 runs: same cost (3 alternative optima), similar solve times (median 33 s vs 31 s). **12 runs: cbcbox returned a broken plan** (zero grid import, cost e.g. −3464 vs 457) while reporting Optimal/TimeLimit. CBC log: "Postprocessed model is infeasible - possible tolerance issue". On one saved model: CBC 2.10.3 with 4 threads gives the correct result, cbcbox with 1 thread gives it too but takes 86 s, and cbcbox with 4 threads gives a broken plan. The cause is cbcbox, not the port. Data: `~/.cache/pulp-replay/` (`results/comparison.txt`, `kepler_port.diff`). Not checked: determinism, the other 11 on 1 thread, prod core count.
+- **HiGHS replay 2026-12-09** (PuLP 4.3.1 + highspy 1.16.1, `pulp.HiGHS(threads=4, gapRel=0, gapAbs=1e-10)` to match CBC's exact default, same 40 runs): 40/40 correct plans, including the 12 cbcbox broke (correct in 2 passes). Cost: 33 equal, 6 worse by 0.004–0.041% (all time-limit hits), 1 marginally better. But slower in the tail: 7 time-limit hits vs 4, p90 93 s vs 72 s (median 44 s vs 45 s). HiGHS log confirms 4 threads, but CPU time ≈ wall time, so threads gave little speedup. Time-limited HiGHS results vary slightly run to run. Data: `~/.cache/pulp-replay/results/comparison_highs.txt`.
+- **HA add-on:** builds for amd64 and aarch64 on `python:3.12-slim` (Debian, glibc). highspy 1.16.1, pulp 4.3.1 and orloge (pure Python) all have cp312 wheels for both (manylinux and musllinux). highspy adds ~7.6 MB. No compiler needed.
+- **HiGHS default gap replay 2026-12-09** (`mip_rel_gap` 1e-4, thread count confirmed in the HiGHS log; time-limit hits target ≤ 4, p90 target ≤ 72.4 s):
+
+  | | CBC 2.10.3 today | 1 thread | 2 threads | 4 threads |
+  |---|---|---|---|---|
+  | broken/lost plans | 0 | 0 | 0 | 0 |
+  | time-limit hits | 4 | 7 | 5 | 2 |
+  | median | 44.7 s | 42.4 s | 43.1 s | 37.2 s |
+  | p90 | 72.4 s | 92.3 s | 91.8 s | 87.9 s |
+  | worst cost vs CBC | | +0.030% | +0.041% | +0.008% |
+  | CPU/wall | | 0.97 | 1.07 | 1.27 |
+
+  4 threads is best, but no thread count passes p90. Extra threads are barely used (CPU/wall 1.27; HiGHS sees 3 usable cores in CT113). Slow runs: 4 are about 90 s for CBC too (hard problems), and 4 are slow only on HiGHS (80–90 s vs 44–65 s on CBC). Not checked: run-to-run variance (one pass each), per-slot plan equality, prod CPU timing. The water flow-graph model (`eafd3c81`) was already part of every replay.
+- **Next:** HiGHS option tuning (e.g. `mip_heuristic_effort`) on the 10 slow runs at 4 threads; replay all 40 only if it fixes them. Multiple threads are a requirement. Pass gate: no broken or lost plan, cost equal or better, time-limit hits and median solve time no worse. Depends on the solver result check below.
+
+#### [Planner] Reject Broken Solver Results
+
+**Goal:** The planner never uses a plan the solver reports as a success but that is wrong.
+
+**Notes:** Found in the PuLP 4.x replay (2026-12-09): cbcbox CBC returned broken plans in 12 of 40 runs with status Optimal/TimeLimit, and Kepler accepted them. Today Kepler trusts the solver status alone. Add a check after solve: the reported objective must not be below the solver's best bound (minus a small tolerance). Optionally also recompute the cost from the returned plan and check slot energy balances. On failure, treat it as a solver error (keep the previous plan, raise a health alert) instead of publishing. Not checked yet: how to read the best bound from PuLP 3.3.2 / CBC 2.10.3 (4.x exposes `stats.best_bound`). Do this before or together with the PuLP 4.x upgrade.
 
 #### [Planner/Executor] House Load on Battery While the EV Charges
 
 **Goal:** In expensive slots where the EV must charge, let the battery cover the house base load (never the EV), cutting cost and freeing grid room for the EV.
 
 **Notes:** Raised 2026-12-08. Today any live-plugged charger that charges blocks battery discharge completely, for the house too (`kepler.py` ~713-719, "source isolation" in `per-device-ev-scheduling`), because the inverter cannot tell EV from house and any discharge would partly feed the EV. Needs: the planner to allow discharge up to the house load (excluding EV) in EV slots, keeping EV energy ≤ grid import + PV; the executor to cap discharge at measured house load minus measured EV power, re-checked every tick, falling back to the full block when EV power is unknown or stale. Separate from `fuse-protection-points`.
+
+#### [Planner] Cancel Superseded Goal Replans
+
+**Goal:** When an EV goal changes while a goal-triggered planner run is in progress, stop that run and plan only with the newest goal.
+
+**Notes:** Raised 2026-12-11 with the dashboard EV card (drag the target bar, then drag again while it re-plans). Today nothing piles up: the card saves only on release, `request_goal_replan` waits 2 s (`GOAL_CHANGE_DEBOUNCE_S`) and later changes join that run, and requests during a run merge into one follow-up run (`planner_service` run coalescing). But the running solve is never cancelled: it finishes (up to the 90 s time limit), publishes a plan for the old goal, and the follow-up replaces it seconds later. Needs: a way to abort the solver mid-run (it runs outside the event loop) and discard its result instead of publishing it, then start the follow-up at once. Only for goal-change runs, not scheduled ones.
 
 ---
 
@@ -80,6 +106,12 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 **Goal:** Let users choose which cards the dashboard shows and where, so optional features (load balancer, EV, water) get their own card only for users who have them.
 
 **Notes:** Raised 2026-10-05 during the Battery & Strategy card redesign. Idea: an edit mode on a grid where cards can be added, moved, resized and grouped into one cell as tabs (like `PowerFlowTabs`), with the layout saved per user. Likely needs a grid library such as `react-grid-layout` (new dependency, ask first). Main cost is not the grid but making every card work at any size, which also makes each later card change more expensive. A cheaper first step: a show/hide toggle for optional cards on the current fixed grid.
+
+#### [EV] Solar-Only Charge Goal
+
+**Goal:** Let a charge goal say "only from surplus solar", so the planner never meets it with grid energy.
+
+**Notes:** Raised 2026-12-11 with the dashboard EV card goal menu (its Surplus PV row only shows the global setting and links to Settings). Today surplus PV for an EV is a global executor setting (`executor.excess_pv.priority[]`, current-type chargers only) that adds to price-based goal charging; the goal itself always allows grid charging to meet the deadline. Needs: a new goal field (schedule body, `ev_multi_day_state.json`, Home Assistant sync), the planner skipping grid-based goal charging for that goal, and a decision on how status and shortfall report a goal the sun cannot meet (not "behind" in the usual sense). Binary chargers cannot follow surplus, so decide whether they can use it at all.
 
 ---
 

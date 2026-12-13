@@ -307,6 +307,26 @@ class ExecutorStatus:
     profile_error: str | None = None
 
 
+_DEFAULT_SLOT_SOC_PERCENT = 50
+
+
+def _slot_percent(slot_data: dict[str, Any], key: str, legacy_key: str) -> int:
+    """Read a SoC percentage from a plan slot, preserving a real 0.
+
+    The primary key wins when present and not None, else the legacy key. The
+    default applies only when the value is missing, None or not parseable.
+    """
+    value = slot_data.get(key)
+    if value is None:
+        value = slot_data.get(legacy_key)
+    if value is None:
+        return _DEFAULT_SLOT_SOC_PERCENT
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return _DEFAULT_SLOT_SOC_PERCENT
+
+
 class ExecutorEngine:
     """
     Main executor engine that runs the execution loop.
@@ -2901,10 +2921,8 @@ class ExecutorEngine:
         load_kw = float(slot_data.get("load_forecast_kwh", 0.0) or 0.0) * 4
         water_kw = float(slot_data.get("water_heating_kw", 0.0) or 0.0)
         ev_charging_kw = float(slot_data.get("ev_charging_kw", 0.0) or 0.0)
-        soc_target = int(slot_data.get("soc_target_percent", slot_data.get("soc_target", 50)) or 50)
-        soc_projected = int(
-            slot_data.get("projected_soc_percent", slot_data.get("soc_projected", 50)) or 50
-        )
+        soc_target = _slot_percent(slot_data, "soc_target_percent", "soc_target")
+        soc_projected = _slot_percent(slot_data, "projected_soc_percent", "soc_projected")
 
         # Parse per-device EV charger plans (new multi-device format)
         raw_ev_chargers = slot_data.get("ev_chargers")

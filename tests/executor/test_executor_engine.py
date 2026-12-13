@@ -301,6 +301,51 @@ class TestParseSlotPlan:
         assert slot.export_kw == 0.0
         assert slot.soc_target == 60
 
+    def test_preserves_zero_soc_target_and_projected(self, engine):
+        """A planned 0% (min SoC 0) must not be replaced by the default 50."""
+        slot = engine._parse_slot_plan({"soc_target_percent": 0, "projected_soc_percent": 0})
+
+        assert slot.soc_target == 0
+        assert slot.soc_projected == 0
+
+    @pytest.mark.parametrize(
+        "slot_data",
+        [
+            {},
+            {"soc_target_percent": None, "projected_soc_percent": None},
+            {"soc_target_percent": "abc", "projected_soc_percent": "n/a"},
+        ],
+    )
+    def test_missing_none_or_unparseable_soc_defaults_to_50(self, engine, slot_data):
+        slot = engine._parse_slot_plan(slot_data)
+
+        assert slot.soc_target == 50
+        assert slot.soc_projected == 50
+
+    def test_legacy_soc_keys_are_honoured(self, engine):
+        slot = engine._parse_slot_plan({"soc_target": 0, "soc_projected": 0})
+
+        assert slot.soc_target == 0
+        assert slot.soc_projected == 0
+
+        slot = engine._parse_slot_plan({"soc_target": 35, "soc_projected": 40})
+
+        assert slot.soc_target == 35
+        assert slot.soc_projected == 40
+
+    def test_none_primary_soc_key_falls_through_to_legacy(self, engine):
+        slot = engine._parse_slot_plan(
+            {
+                "soc_target_percent": None,
+                "soc_target": 0,
+                "projected_soc_percent": None,
+                "soc_projected": 20,
+            }
+        )
+
+        assert slot.soc_target == 0
+        assert slot.soc_projected == 20
+
 
 class TestQuickActions:
     """Test ExecutorEngine quick action system."""

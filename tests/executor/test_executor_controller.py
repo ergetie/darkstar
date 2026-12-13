@@ -178,6 +178,14 @@ class TestControllerFollowPlan:
 
         assert decision.mode_intent == "self_consumption"
 
+    def test_discharge_with_zero_soc_target_keeps_discharging(self, controller):
+        """Min SoC 0%: a 0% target must not idle a discharge slot at 49% SoC."""
+        slot = SlotPlan(export_kw=0.0, charge_kw=0.0, discharge_kw=3.0, soc_target=0)
+
+        decision = controller.decide(slot, SystemState(current_soc_percent=49))
+
+        assert decision.mode_intent == "self_consumption"
+
     def test_self_consumption_when_above_soc_target(self, controller):
         """When above SoC target, use self_consumption mode intent."""
         slot = SlotPlan(export_kw=0.0, charge_kw=0.0, discharge_kw=1.0, soc_target=50)
