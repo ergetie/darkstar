@@ -141,6 +141,30 @@ def plan_water_flow(
     )
 
 
+def add_water_source_isolation(
+    prob: Any,
+    discharge_t: Any,
+    water_heat: dict[str, dict[int, Any]],
+    water_boost: dict[str, dict[int, Any]],
+    t: int,
+    max_discharge_kwh: float,
+    water_plus_ev_kwh: Any | None,
+    grid_and_pv_kwh: Any,
+) -> None:
+    """Block battery discharge in any slot where a heater heats (normal or boost).
+
+    Reuses the per-heater binaries, so the per-heater form implies "any heater
+    heats". ``water_plus_ev_kwh`` (None without EV chargers) is the combined water
+    and EV energy of the slot, limited to grid import plus PV like the EV alone.
+    """
+    for heater_id, heat in water_heat.items():
+        prob += discharge_t <= (1 - heat[t]) * max_discharge_kwh
+        if heater_id in water_boost:
+            prob += discharge_t <= (1 - water_boost[heater_id][t]) * max_discharge_kwh
+    if water_heat and water_plus_ev_kwh is not None:
+        prob += water_plus_ev_kwh <= grid_and_pv_kwh
+
+
 def build_water_flow(
     prob: Any,
     name: str,
@@ -723,6 +747,19 @@ class KeplerSolver:
             # Total EV energy in this slot (sum across all plugged-in chargers)
             total_ev_energy_t: Any = (
                 pulp.lpSum(ev_energy[d][t] for d in ev_energy) if ev_any_enabled else 0.0
+            )
+
+            # Water heating never runs on battery, and water plus EV energy share
+            # the grid-and-PV source limit (no new variables).
+            add_water_source_isolation(
+                prob,
+                discharge[t],
+                water_heat,
+                water_boost,
+                t,
+                config.max_discharge_power_kw * h,
+                water_load_kwh + total_ev_energy_t if ev_any_enabled else None,
+                grid_import[t] + s.pv_kwh + 1e-6,
             )
 
             # Energy Balance Constraint (water, EV, custom entity, and EV surplus loads

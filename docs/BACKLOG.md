@@ -43,12 +43,6 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🐛 Fixes
 
-#### [Planner/Executor] Block Battery Discharge While the Water Heater Heats
-
-**Goal:** The water heater must never run on battery power, the same as the EV.
-
-**Notes:** Found 2026-12-08: the EV has a planner grid-only rule (`kepler.py` ~709, EV energy ≤ grid import + PV) and discharge blocking while a plugged charger charges (`kepler.py` ~713-719, executor source isolation in `per-device-ev-scheduling`). The water heater has neither: no planner constraint and no executor block were found. Add the same treatment for water heaters (planned and detected heating), mirroring the EV rules.
-
 ---
 
 ## 🔧 Improvements

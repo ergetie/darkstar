@@ -236,6 +236,7 @@ class LoadDisaggregator:
                     else None
                 )
                 val = await get_ha_sensor_kw_normalized(load.sensor_key, path_key=path_key)
+                was_healthy = load.is_healthy
                 if val is None:
                     load.is_healthy = False
                     load.current_power_kw = 0.0
@@ -255,6 +256,16 @@ class LoadDisaggregator:
                         else val
                     )
                     total_controllable_kw += load.current_power_kw
+                # One line per transition: an unreadable heater counts as not heating
+                # for battery isolation, so the gap must be visible.
+                if load.id in self._water_idle_cutoffs_kw and was_healthy != load.is_healthy:
+                    if load.is_healthy:
+                        logger.info("Water heater %s power sensor restored", load.id)
+                    else:
+                        logger.warning(
+                            "Water heater %s power sensor unavailable - counted as not heating",
+                            load.id,
+                        )
             except Exception as e:
                 load.is_healthy = False
                 self.metrics["sensor_failures"] += 1
@@ -309,3 +320,21 @@ class LoadDisaggregator:
             if load:
                 total_ev_kw += load.current_power_kw
         return total_ev_kw
+
+    def has_water_loads(self) -> bool:
+        """True when at least one water heater with a power sensor is registered."""
+        return bool(self._water_idle_cutoffs_kw)
+
+    def get_total_water_power(self) -> float:
+        """Total power in kW drawn by registered water heaters.
+
+        Readings below a heater's idle power threshold are already zero, and an
+        unavailable sensor reads 0.0, so an unhealthy heater counts as not heating.
+        Returns 0.0 if no heaters are registered.
+        """
+        total_water_kw = 0.0
+        for water_id in self._water_idle_cutoffs_kw:
+            load = self.loads_registry.get(water_id)
+            if load and load.is_healthy:
+                total_water_kw += load.current_power_kw
+        return total_water_kw

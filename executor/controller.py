@@ -36,6 +36,8 @@ CHARGE_TARGET_REASON = "charge target reached, holding"
 HOLD_REASON = "hold slot, blocking battery discharge"
 MIN_SOC_GUARD_REASON = "min SoC reached, blocking discharge"
 EV_ISOLATION_REASON = "EV charging, blocking battery discharge"
+WATER_ISOLATION_REASON = "Water heating, blocking battery discharge"
+EV_WATER_ISOLATION_REASON = "EV and water heating, blocking battery discharge"
 
 
 @dataclass
@@ -253,6 +255,14 @@ class Controller:
             or any(slot.ev_keep_on.values())
             or slot.discharge_blocked_by_ev
         )
+        water_isolating = slot.discharge_kw == 0 and slot.discharge_blocked_by_water
+        source_isolating = ev_isolating or water_isolating
+        if ev_isolating and water_isolating:
+            isolation_reason = EV_WATER_ISOLATION_REASON
+        elif water_isolating:
+            isolation_reason = WATER_ISOLATION_REASON
+        else:
+            isolation_reason = EV_ISOLATION_REASON
         if slot.export_kw > 0 and slot.discharge_kw > 0:
             # Battery discharge to grid - use export mode
             self.plan_state.enter(None, None)
@@ -266,15 +276,16 @@ class Controller:
                 note = CHARGE_TARGET_REASON
         elif slot.charge_kw > 0:
             # Solar charging can consume all surplus, with zero grid export.
-            # While EV source isolation is active, idle blocks battery discharge
-            # to the EV; PV charging stays possible in idle.
+            # While EV or water source isolation is active, idle blocks battery
+            # discharge to the device; PV charging stays possible in idle.
             self.plan_state.enter(None, None)
-            if ev_isolating:
+            if source_isolating:
                 mode_intent = "idle"
-                note = EV_ISOLATION_REASON
+                note = isolation_reason
             else:
                 mode_intent = "self_consumption"
-        elif ev_isolating:
+        elif source_isolating:
+            # Water isolation (planned or detected heating) behaves the same.
             # REV F76 Phase 3: EV charging active - idle prevents any battery
             # discharge to EV. keep_on-only slots (no planned kW) get the same
             # treatment (design D4). Engine-isolated slots (manual, actual-only,
@@ -282,8 +293,12 @@ class Controller:
             # slot handling.
             self.plan_state.enter(None, None)
             mode_intent = "idle"
-            note = EV_ISOLATION_REASON
-        elif slot.discharge_kw == 0 and not slot.discharge_blocked_by_ev:
+            note = isolation_reason
+        elif (
+            slot.discharge_kw == 0
+            and not slot.discharge_blocked_by_ev
+            and not slot.discharge_blocked_by_water
+        ):
             # Hold slot: the plan models zero discharge, so always block battery
             # discharge; PV may still charge. Stateless, so replans cannot re-arm
             # anything (fix-hold-slot-discharge-ratchet D1/D3).

@@ -488,6 +488,8 @@ class TestIsolationSlotThroughEngine:
         eng._load_disaggregator = mock_disagg.return_value
         eng._load_disaggregator.update_current_power = AsyncMock()
         eng._load_disaggregator.get_total_ev_power.return_value = 0.0
+        eng._load_disaggregator.has_water_loads.return_value = True
+        eng._load_disaggregator.get_total_water_power.return_value = 0.0
         eng._gather_system_state = AsyncMock(
             return_value=SystemState(current_soc_percent=65.0, min_soc_percent=10.0)
         )
@@ -516,7 +518,11 @@ class TestIsolationSlotThroughEngine:
         values: dict = {}
         for f in dataclasses.fields(SlotPlan):
             default = SlotPlan.__dataclass_fields__[f.name].default
-            if f.name in ("discharge_kw", "discharge_blocked_by_ev"):
+            if f.name in (
+                "discharge_kw",
+                "discharge_blocked_by_ev",
+                "discharge_blocked_by_water",
+            ):
                 continue
             if f.name == "soc_entry":
                 values[f.name] = 33
@@ -536,9 +542,11 @@ class TestIsolationSlotThroughEngine:
                 values[f.name] = 1.25
         values["ev_charging_kw"] = 6.0  # trigger isolation
         original = SlotPlan(discharge_kw=2.0, **values)
-        assert set(values) | {"discharge_kw", "discharge_blocked_by_ev"} == {
-            f.name for f in dataclasses.fields(SlotPlan)
-        }
+        assert set(values) | {
+            "discharge_kw",
+            "discharge_blocked_by_ev",
+            "discharge_blocked_by_water",
+        } == {f.name for f in dataclasses.fields(SlotPlan)}
 
         passed, _ = await self._isolated(engine, original)
 

@@ -278,6 +278,7 @@ class TestExecutorEVSwitchGating:
             mock_disaggregator = MagicMock()
             mock_disaggregator.update_current_power = AsyncMock()
             mock_disaggregator.get_total_ev_power.return_value = 3.5  # Actual charging detected
+            mock_disaggregator.has_water_loads.return_value = False
             engine._load_disaggregator = mock_disaggregator
 
             # Mock other dependencies

@@ -138,6 +138,8 @@ class SlotPlan:
     # Set by EV source isolation when it zeroed discharge_kw; such a slot is not a
     # planned hold.
     discharge_blocked_by_ev: bool = False
+    # Same for water-heater source isolation (planned or detected heating).
+    discharge_blocked_by_water: bool = False
     # Plan SoC at the start of the slot (previous slot's projection) and the slot
     # bounds, for the SoC-deviation check. None when unknown.
     soc_entry: int | None = None

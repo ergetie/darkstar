@@ -260,6 +260,8 @@ _EV_PHASE_ACTIVE_THRESHOLD_W = 100.0
 
 # Planned surplus kW above this counts as surplus charging for a charger
 _EV_SURPLUS_ACTIVE_KW = 0.01
+# Heating above this counts as active for water source isolation (planned or measured).
+_WATER_ISOLATION_ACTIVE_KW = 0.1
 
 # Minimum seconds between repeated warnings for the same faulty sensor entity.
 _SENSOR_WARN_INTERVAL_S = 300.0
@@ -529,6 +531,9 @@ class ExecutorEngine:
 
         # REV F76 Phase 5: Smart logging state tracking (Issue 4 fix)
         self._ev_detected_last_tick = False
+        # Water source isolation: transition-only logging state
+        self._water_detected_last_tick = False
+        self._water_power_fetch_failed = False
 
         # REV F76 Phase 5: Fail-safe error tracking (Issue 1 fix)
         self._ev_power_fetch_failed = False
@@ -1968,26 +1973,45 @@ class ExecutorEngine:
                 or bool(self._ev_manual_charge)
             )
 
-            # REV F76 Phase 2: Get actual EV power from disaggregator
+            # REV F76 Phase 2: Get actual EV and water heater power from the
+            # disaggregator. One update per tick serves both isolations.
             actual_ev_power_kw: float = 0.0
-            if self._has_ev_charger:
+            actual_water_power_kw: float = 0.0
+            poll_water: bool = self._has_battery and self._load_disaggregator.has_water_loads()
+            if self._has_ev_charger or poll_water:
                 try:
-                    # Update load readings and get total EV power
+                    # Update load readings and get total EV / water power
                     await self._load_disaggregator.update_current_power()
-                    actual_ev_power_kw = self._load_disaggregator.get_total_ev_power()
-                    # REV F76 Phase 5 (Issue 1): Reset fail-safe flag on success
-                    if self._ev_power_fetch_failed:
-                        self._ev_power_fetch_failed = False
-                        logger.info("EV power monitoring restored - fail-safe deactivated")
+                    if self._has_ev_charger:
+                        actual_ev_power_kw = self._load_disaggregator.get_total_ev_power()
+                    if poll_water:
+                        actual_water_power_kw = self._load_disaggregator.get_total_water_power()
                 except Exception as e:
-                    # REV F76 Phase 5 (Issue 1): Fail-safe - block discharge on error
-                    if not self._ev_power_fetch_failed:
+                    if self._has_ev_charger:
+                        # REV F76 Phase 5 (Issue 1): Fail-safe - block discharge on error
+                        if not self._ev_power_fetch_failed:
+                            logger.warning(
+                                "EV power monitoring failed: %s - Fail-safe activated (blocking discharge)",
+                                e,
+                            )
+                            self._ev_power_fetch_failed = True
+                        actual_ev_power_kw = float("inf")  # Fail-safe: assume EV charging
+                    # No fail-safe for heaters: unknown power counts as not heating
+                    # (planned heating still blocks).
+                    if poll_water and not self._water_power_fetch_failed:
                         logger.warning(
-                            "EV power monitoring failed: %s - Fail-safe activated (blocking discharge)",
+                            "Water heater power monitoring failed: %s - counted as not heating",
                             e,
                         )
-                        self._ev_power_fetch_failed = True
-                    actual_ev_power_kw = float("inf")  # Fail-safe: assume EV charging
+                        self._water_power_fetch_failed = True
+                else:
+                    # REV F76 Phase 5 (Issue 1): Reset fail-safe flags on success
+                    if self._has_ev_charger and self._ev_power_fetch_failed:
+                        self._ev_power_fetch_failed = False
+                        logger.info("EV power monitoring restored - fail-safe deactivated")
+                    if self._water_power_fetch_failed:
+                        self._water_power_fetch_failed = False
+                        logger.info("Water heater power monitoring restored")
 
             # Rev EVFIX: Separate switch control from source isolation
             actual_ev_charging: bool = actual_ev_power_kw > 0.1
@@ -2067,6 +2091,49 @@ class ExecutorEngine:
                 ev_isolation_reason = self._build_ev_reason_note(
                     False, ev_charging_kw, actual_ev_power_kw, keep_on_charger_ids
                 )
+
+            # Water source isolation: heating must never run on battery power.
+            # Planned heating blocks even when the load balancer later sheds the
+            # heater; detection covers unplanned heating through the power sensor.
+            planned_water_heating: bool = (
+                any(
+                    kw > _WATER_ISOLATION_ACTIVE_KW
+                    for kw in original_slot.water_heater_plans.values()
+                )
+                or original_slot.water_kw > _WATER_ISOLATION_ACTIVE_KW
+                or any(original_slot.water_heating_boost.values())
+            )
+            actual_water_heating: bool = actual_water_power_kw > _WATER_ISOLATION_ACTIVE_KW
+            if (planned_water_heating or actual_water_heating) and self._has_battery:
+                if not self._water_detected_last_tick:
+                    if actual_water_heating and not planned_water_heating:
+                        logger.info(
+                            "Water heating detected: %.2f kW (not in schedule) - Source isolation active (blocking discharge)",
+                            actual_water_power_kw,
+                        )
+                    else:
+                        logger.info(
+                            "Water heating active: %.1f kW scheduled, %.2f kW actual - Source isolation: Blocking battery discharge",
+                            original_slot.water_kw,
+                            actual_water_power_kw,
+                        )
+                    self._water_detected_last_tick = True
+                # Only discharge changes (and the flag); the EV flag set above stays.
+                slot = replace(slot, discharge_kw=0.0, discharge_blocked_by_water=True)
+                water_reason = self._build_water_reason_note(
+                    original_slot.water_kw, actual_water_power_kw
+                )
+                ev_isolation_reason = (
+                    f"{ev_isolation_reason} | {water_reason}"
+                    if ev_isolation_reason
+                    else water_reason
+                )
+            else:
+                if self._water_detected_last_tick:
+                    logger.info(
+                        "Water heating ended - Source isolation: Resuming normal battery operation"
+                    )
+                self._water_detected_last_tick = False
 
             decision = make_decision(
                 slot,
@@ -4823,6 +4890,14 @@ class ExecutorEngine:
         if keep_on_charger_ids:
             return f"{EV_KEEP_ON_REASON_MARKER}: {', '.join(keep_on_charger_ids)}"
         return None
+
+    @staticmethod
+    def _build_water_reason_note(planned_water_kw: float, actual_water_power_kw: float) -> str:
+        """Tick reason text for water source isolation (battery discharge blocked)."""
+        return (
+            f"Water source isolation: {planned_water_kw:.1f}kW scheduled, "
+            f"{actual_water_power_kw:.2f}kW actual"
+        )
 
     def _first_planned_ev_starts(self, now: datetime) -> dict[str, datetime]:
         """Start of each charger's first current-or-upcoming slot with planned kW > 0.1.
