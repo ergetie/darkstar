@@ -43,6 +43,12 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 ## 🐛 Fixes
 
+#### [Tests] Price Outlook and Forecast Tests Fail Around Midnight
+
+**Goal:** The test suite passes at any time of day.
+
+**Notes:** Found 2026-12-13 at 23:18 UTC when the pre-push hook failed. 5 tests fail while the UTC date and the Stockholm date differ (23:00–00:00 UTC in winter, 22:00–00:00 in summer): `tests/backend/test_price_outlook.py` (`test_d1_through_d7_range`, `test_daily_aggregation`; days_ahead came out 0–6 instead of 1–7) and `tests/ml/test_price_forecast.py` (`test_d1_fallback_filters_null_predictions`, `test_d1_fallback_dedup`, `test_d1_fallback_keeps_future_slots`; fallback returns None). The tests seed data with naive `datetime.now()` (container is UTC, e.g. `test_price_outlook.py` ~97), while the code counts days in local Swedish time. The same push passed at 00:03 UTC. Fix the tests to use the same timezone as the code, or freeze time. Not checked yet whether the production code itself has a UTC/local mismatch.
+
 ---
 
 ## 🔧 Improvements
