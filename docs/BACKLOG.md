@@ -85,6 +85,12 @@ This document contains ideas, improvements, and tasks that are not yet scheduled
 
 **Notes:** Raised 2026-12-08. Today any live-plugged charger that charges blocks battery discharge completely, for the house too (`kepler.py` ~713-719, "source isolation" in `per-device-ev-scheduling`), because the inverter cannot tell EV from house and any discharge would partly feed the EV. Needs: the planner to allow discharge up to the house load (excluding EV) in EV slots, keeping EV energy ≤ grid import + PV; the executor to cap discharge at measured house load minus measured EV power, re-checked every tick, falling back to the full block when EV power is unknown or stale. Separate from `fuse-protection-points`.
 
+#### [Planner/Executor] Setting to Allow Battery Power for EV and Water Heater
+
+**Goal:** Let users choose, per EV charger and per water heater, whether the battery may power that device. Default stays blocked.
+
+**Notes:** Raised 2026-12-13. Today both blocks are always on with no setting: the EV block turns on whenever a charger is plugged in (`kepler.py` ~389, `ev_block_discharge`), and the water heater block came with `water-heater-battery-isolation` (commit 15dcd346, archived 2026-12-13). The toggle must switch off the planner rules (grid + PV only, discharge block) and executor source isolation for that device. As a new user-facing setting it must also cover the onboarding wizard, health checks, unit detection and notification texts. Consider together with "House Load on Battery While the EV Charges": partial cover may make the toggle mostly unnecessary.
+
 #### [Planner] Cancel Superseded Goal Replans
 
 **Goal:** When an EV goal changes while a goal-triggered planner run is in progress, stop that run and plan only with the newest goal.
