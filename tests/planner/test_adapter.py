@@ -750,3 +750,14 @@ def test_water_defaults_and_gap_enablement_match_per_device_contract(top_ups):
     assert result.defer_up_to_hours == 6
     assert result.water_heaters[0].max_hours_between_heating == 28
     assert (result.water_heating_max_gap_hours > 0) is top_ups
+
+
+def test_water_heater_input_vacation_defaults():
+    from planner.solver.types import WaterHeaterInput
+
+    heater = WaterHeaterInput(
+        id="h", power_kw=3.0, min_kwh_per_day=6.0, max_hours_between_heating=8.0, min_spacing_hours=0.0
+    )
+    assert heater.blocked_slots is None
+    assert heater.ready_slots is None
+    assert heater.ready_kwh == 0.0

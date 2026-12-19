@@ -86,6 +86,17 @@ def test_grid_phase_roles_suggest_the_matching_phase_sensor():
         )
 
 
+def test_vacation_mode_role_suggests_switchable_entities_only():
+    candidates = [
+        entity("input_boolean.vacation_mode", friendly_name="Vacation mode", device_class=None, unit_of_measurement=None),
+        entity("binary_sensor.away", friendly_name="Away", device_class=None, unit_of_measurement=None),
+        entity("switch.kitchen_light", friendly_name="Kitchen light", device_class=None, unit_of_measurement=None),
+    ]
+    ranked = rank_candidates(candidates, ROLE_RULES["vacation_mode"])
+    assert [c["entity_id"] for c in ranked] == ["input_boolean.vacation_mode"]
+    assert ROLE_PATHS["vacation_mode"] == "input_sensors.vacation_mode"
+
+
 def test_cumulative_counter_roles_are_gone():
     assert not [role for role in ROLE_RULES if role.startswith("total_")]
     assert not [role for role in ROLE_PATHS if role.startswith("total_")]

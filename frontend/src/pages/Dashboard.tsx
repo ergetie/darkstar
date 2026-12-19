@@ -10,9 +10,11 @@ import {
     type LearningStatusResponse,
     type ConfigResponse,
     type LiveEvCharger,
+    type VacationStatus,
 } from '../lib/api'
 import type { ScheduleSlot } from '../lib/types'
 import { isToday, isTomorrow, ymdLocal } from '../lib/time'
+import { displayLocalDateTime } from '../lib/localDateTime'
 import PowerFlowPanel from '../components/PowerFlowPanel'
 import DashboardBento from '../components/DashboardBento'
 import LoadBalancerCard from '../components/LoadBalancerCard'
@@ -121,9 +123,7 @@ export default function Dashboard() {
     const [currentAction, setCurrentAction] = useState<string | undefined>(undefined)
     const [waterToday] = useState<{ kwh: number; source: string } | null>(null)
     const [comfortLevel, setComfortLevel] = useState<number>(0)
-    const [vacationMode, setVacationMode] = useState<boolean>(false)
-    const [vacationModeHA, setVacationModeHA] = useState<boolean>(false)
-    const [vacationEntityId, setVacationEntityId] = useState<string>('')
+    const [vacation, setVacation] = useState<VacationStatus | null>(null)
     const [riskAppetite, setRiskAppetite] = useState<number>(1.0)
     const [livePower, setLivePower] = useState<{
         pv_kw?: number
@@ -215,28 +215,44 @@ export default function Dashboard() {
         })
     })
 
+    const refreshVacation = useCallback(async () => {
+        try {
+            setVacation(await Api.vacation.status())
+        } catch (error) {
+            console.log('Failed to load vacation status:', error)
+        }
+    }, [])
+
+    useSocket('vacation_updated', () => {
+        void refreshVacation()
+    })
+
     useSocket('ha_entity_change', (data: any) => {
-        if (data.entity_id === vacationEntityId) {
-            setVacationModeHA(data.state === 'on')
+        if (vacation?.ha_entity_id && data.entity_id === vacation.ha_entity_id) {
+            void refreshVacation()
         }
     })
+
+    useEffect(() => {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- initial IO fetch, then a 60 s refresh
+        void refreshVacation()
+        const interval = setInterval(() => void refreshVacation(), 60_000)
+        return () => clearInterval(interval)
+    }, [refreshVacation])
 
     useEffect(() => {
         const handleConfigUpdate = async () => {
             try {
                 const data = await Api.config()
-                if (data) {
-                    setConfig(data)
-                    const vacationCfg = data.water_heating?.vacation_mode
-                    setVacationMode(vacationCfg?.enabled || false)
-                }
+                if (data) setConfig(data)
             } catch (error) {
-                console.log('Failed to reload vacation mode:', error)
+                console.log('Failed to reload config:', error)
             }
+            void refreshVacation()
         }
         window.addEventListener('config-updated', handleConfigUpdate)
         return () => window.removeEventListener('config-updated', handleConfigUpdate)
-    }, [])
+    }, [refreshVacation])
 
     const fetchCriticalData = useCallback(async () => {
         try {
@@ -288,15 +304,6 @@ export default function Dashboard() {
                 if (data.water_heating) {
                     if (typeof data.water_heating.comfort_level === 'number')
                         setComfortLevel(data.water_heating.comfort_level)
-                    if (typeof data.water_heating.vacation_mode?.enabled === 'boolean')
-                        setVacationMode(data.water_heating.vacation_mode.enabled)
-                }
-
-                if (data.input_sensors?.vacation_mode) {
-                    setVacationEntityId(data.input_sensors.vacation_mode)
-                    Api.haEntityState(data.input_sensors.vacation_mode)
-                        .then((entityData) => setVacationModeHA(entityData.state === 'on'))
-                        .catch(() => setVacationModeHA(false))
                 }
             }
 
@@ -571,7 +578,7 @@ export default function Dashboard() {
                 </div>
             )}
 
-            {systemFlags.hasWaterHeater && (vacationMode || vacationModeHA) && (
+            {systemFlags.hasWaterHeater && vacation?.active && (
                 <motion.div
                     initial={{ opacity: 0, y: -10 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -579,7 +586,14 @@ export default function Dashboard() {
                 >
                     <span>🏝️</span>
                     <span className="font-medium">Vacation Mode Active</span>
-                    <span className="opacity-70 text-xs ml-2">— Water heating is disabled</span>
+                    <span className="opacity-70 text-xs ml-2">
+                        — Water heating is paused
+                        {vacation.source === 'ha'
+                            ? ' (set from Home Assistant)'
+                            : vacation.end
+                              ? ` until ${displayLocalDateTime(vacation.end)}`
+                              : ' until turned off'}
+                    </span>
                 </motion.div>
             )}
 
@@ -675,8 +689,7 @@ export default function Dashboard() {
                     executorStatus={executorStatus}
                     automationConfig={automationConfig}
                     schedulerStatus={schedulerStatus}
-                    vacationMode={vacationMode}
-                    vacationModeHA={vacationModeHA}
+                    vacation={vacation}
                     waterBoostActive={waterBoostActive}
                     hasWaterHeater={systemFlags.hasWaterHeater}
                     waterHeaters={(config?.water_heaters ?? []).map((heater) => ({

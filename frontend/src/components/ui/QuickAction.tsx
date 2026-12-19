@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X, type LucideIcon } from 'lucide-react'
 
@@ -101,7 +101,12 @@ export default function QuickAction({
                           data-tone={tone}
                           style={
                               placement.mode === 'anchored'
-                                  ? { top: placement.top, left: placement.left, width: POPOVER_WIDTH }
+                                  ? {
+                                        top: placement.top,
+                                        left: placement.left,
+                                        width: POPOVER_WIDTH,
+                                        maxHeight: `calc(100vh - ${placement.top + GUTTER}px)`,
+                                    }
                                   : undefined
                           }
                       >
@@ -169,6 +174,8 @@ interface QuickActionChipsProps<T extends string | number> {
     /** Accessible group name, e.g. "Top Up target" */
     label: string
     disabled?: boolean
+    /** Fixed column count (keeps a known preset set on one row); default auto-fits */
+    columns?: number
 }
 
 /** Large single-select preset chips */
@@ -178,9 +185,16 @@ export function QuickActionChips<T extends string | number>({
     onChange,
     label,
     disabled = false,
+    columns,
 }: QuickActionChipsProps<T>) {
     return (
-        <div className="qa-chips" role="radiogroup" aria-label={label}>
+        <div
+            className="qa-chips"
+            role="radiogroup"
+            aria-label={label}
+            data-columns={columns || undefined}
+            style={columns ? ({ '--qa-cols': columns } as CSSProperties) : undefined}
+        >
             {options.map((opt) => (
                 <button
                     key={String(opt.value)}

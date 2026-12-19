@@ -49,6 +49,11 @@ ROLE_RULES.update(
             "entity_id_regex": r"water|boiler|heater",
             "name_regex": r"water|boiler|heater",
         },
+        "vacation_mode": {
+            "domain": ["input_boolean", "switch"],
+            "entity_id_regex": r"vacation|away|holiday|semester",
+            "name_regex": r"vacation|away|holiday|semester",
+        },
         "ev_switch": {
             "domain": ["switch", "input_boolean", "select", "input_select"],
             "entity_id_regex": r"ev|charg|wallbox",

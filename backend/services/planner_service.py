@@ -275,7 +275,21 @@ class PlannerService:
             finally:
                 self._goal_running = set()
 
+    async def _clear_expired_vacation(self) -> None:
+        """Clear an expired vacation window before planning (the resolver ignores it regardless)."""
+        try:
+            from backend.core.vacation import clear_expired_vacation
+
+            if await clear_expired_vacation("config.yaml"):
+                logger.info("Expired vacation window cleared")
+                await ws_manager.emit(
+                    "vacation_updated", {"timestamp": datetime.now(UTC).isoformat()}
+                )
+        except Exception as e:
+            logger.warning("Could not clear expired vacation window: %s", e)
+
     async def _execute(self, ev_plug_overrides: dict[str, bool]) -> PlannerResult:
+        await self._clear_expired_vacation()
         # naive by design: elapsed-duration only, never crosses a module boundary
         start = datetime.now()
         planned_at = datetime.now(UTC)

@@ -563,7 +563,7 @@ export const systemSections: SettingsSection[] = [
                 label: 'Vacation Mode Toggle',
                 path: ['input_sensors', 'vacation_mode'],
                 type: 'entity',
-                helper: 'Reduces water heating quota when active.',
+                helper: 'Optional switch (input_boolean or switch). While on, water heating is blocked for the whole plan except the anti-legionella cycle; Darkstar can switch it off from the command bar.',
                 subsection: 'Smart Home Integration',
             },
             {
@@ -804,6 +804,13 @@ export const uiSections: SettingsSection[] = [
                 label: 'On learned parameter change',
                 helper: 'Notify when a learned battery or inverter value changes, expires or recovers. Locked values never notify.',
                 path: ['executor', 'notifications', 'on_learned_parameter_change'],
+                type: 'boolean',
+            },
+            {
+                key: 'executor.notifications.on_vacation_change',
+                label: 'On vacation start/end',
+                helper: 'Notify when vacation mode starts or ends (scheduled window or Home Assistant switch).',
+                path: ['executor', 'notifications', 'on_vacation_change'],
                 type: 'boolean',
             },
             {
@@ -1265,13 +1272,31 @@ export const waterSections: SettingsSection[] = [
     },
     {
         title: 'Vacation Mode',
-        description: 'Anti-legionella safety cycle when vacation mode is active.',
+        description:
+            'Water heating is paused while you are away and heats again 12 hours before you return, with an anti-legionella safety cycle for long absences. Start and end dates are set from the Vacay button on the dashboard command bar, not here.',
         fields: [
             {
                 key: 'water_heating.vacation_mode.enabled',
                 label: 'Enable Vacation Mode',
+                helper: 'The vacation window is active between its start and end. Without an end date it stays on until turned off. Set the dates from the command bar.',
                 path: ['water_heating', 'vacation_mode', 'enabled'],
                 type: 'boolean',
+            },
+            {
+                key: 'water_heating.vacation_mode.start',
+                label: 'Vacation Start',
+                helper: 'Local date and time (YYYY-MM-DDTHH:MM). Set from the dashboard command bar.',
+                path: ['water_heating', 'vacation_mode', 'start'],
+                type: 'text',
+                disabled: true,
+            },
+            {
+                key: 'water_heating.vacation_mode.end',
+                label: 'Vacation End',
+                helper: 'Local date and time (YYYY-MM-DDTHH:MM). Set from the dashboard command bar.',
+                path: ['water_heating', 'vacation_mode', 'end'],
+                type: 'text',
+                disabled: true,
             },
             {
                 key: 'water_heating.vacation_mode.anti_legionella_temp_c',

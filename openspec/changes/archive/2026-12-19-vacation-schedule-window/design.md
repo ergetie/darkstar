@@ -1,0 +1,50 @@
+# Design
+
+## Context
+
+- `CommandBar.tsx` saves `water_heating.vacation_mode {enabled, end_date}` through `Api.configSave`; `end_date` comes from `toISOString()` (UTC date). Nothing in the backend reads `end_date`.
+- `planner/pipeline.py` (`Rev K19` block): vacation on sets `kepler_config.water_heaters = []` and `water_heating_max_gap_hours = 0` for the whole horizon, then re-adds heaters with `min_kwh_per_day = power_kw * duration` when anti-legionella is due (`days_since >= interval-1` and local hour >= 14).
+- The HA value is read in `forecasts.py` into `context["vacation_mode"]` (only the unused `StrategyEngine` reads `context`). The pipeline reads `initial_state.get("vacation_mode")`, which `ha_client.get_initial_state` never sets.
+- `ha_socket._handle_state_change` emits `ha_entity_change` for the vacation entity and returns; no replan is requested. Replans go through `request_replan(ReplanReason, ...)` in `scheduler_service.py`.
+- Backend-side HA service calls use `get_ha_action_client()` (`HAClient.call_service(domain, service, entity_id)`).
+- `water_heating.vacation_mode` also holds `anti_legionella_*` keys, which stay unchanged.
+- Executor notifications are flags in `executor.notifications` (`NotificationConfig`) sent through `ActionDispatcher._send_notification`.
+- `analyst.py` reads a non-existent key `learning.vacation_mode_enabled`.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Vacation works identically from the UI (a window) and from HA (a toggle).
+- A window can be scheduled, expires by itself, and lets the tank heat before the return.
+- One resolver is the only place that decides "is vacation on".
+
+**Non-Goals:**
+- `backend/strategy/engine.py` is not touched.
+- The config window does not feed the ML `vacation_mode_flag` (it is trained from HA entity history; the window has no stored history, and adding a history table is a separate change). HA toggles keep feeding it as today.
+- No new DB tables, no change to anti-legionella interval/duration semantics.
+
+## Decisions
+
+1. **Config shape.** `water_heating.vacation_mode` keeps `enabled` and gains `start` and `end`, naive ISO local datetimes `YYYY-MM-DDTHH:MM` interpreted in `config["timezone"]` (localized with the existing DST-safe helpers in `utils/time_utils.py`). Empty string means unset. `end_date` is removed from the default config. Alternative (UTC instants) rejected: users read and edit config in local time.
+2. **Resolver** in new `backend/core/vacation.py`: `resolve_vacation(config, ha_on, now) -> VacationStatus` with fields `active`, `scheduled`, `source` (`"ha"`, `"ui"` or `None`), `start`, `end` (aware datetimes or `None`) and method `blocks(slot_start)`. Rules: window active when `enabled` and `start <= now < end` (empty start = already started, empty end = no end, which covers legacy enabled-without-end). `scheduled` when `enabled` and `start > now`. Expired (`end <= now`) is inactive. HA ON makes `active` true with `source="ha"` and `blocks()` true for every slot (no end). When both HA and window apply, `source` is `"ha"` and the window is still reported. `blocks(slot_start)` is true for HA ON, or a slot start inside the shortened range `[start, end - VACATION_PREHEAT_HOURS)` when `enabled` (an empty end blocks from `start` onward). `active`, `scheduled` and `end` always report the real window.
+3. **HA path fix at the source.** `get_initial_state` reads `input_sensors.vacation_mode` with `get_ha_bool` and sets `initial_state["vacation_mode"]`. The planner reads it only through the resolver. The duplicate `context["vacation_mode"]` in `forecasts.py` is left as is (only dead code reads it).
+4. **Per-slot blocking and ready-by-return.** `WaterHeaterInput` gains `blocked_slots: list[int] | None`, `ready_slots: list[int] | None` and `ready_kwh: float` (slot indices computed by the pipeline, so Kepler stays free of vacation logic). Kepler adds `water_heat[d][t] == 0` (and `water_boost[d][t] == 0`) for blocked slots and drops blocked `force_on_slots` (blocking wins). The per-day minimum (per `water_quota_window` bucket) is skipped for every quota day containing at least one blocked slot (departure day, full days, return day), so nothing is forced into the hours before leaving. When the window `end` lies inside the horizon, a soft ready-by constraint applies per heater: heat in slots whose start is in `[max(now, end - VACATION_PREHEAT_HOURS), end)` must be at least `heater.min_kwh_per_day`, with a shortfall variable penalised like `water_min_kwh_violation`. `VACATION_PREHEAT_HOURS = 12` is a constant in `backend/core/vacation.py` (no setting). The preheat slots are not blocked: the blocked range is `[start, end - VACATION_PREHEAT_HOURS)`, so the tank is hot on arrival. An HA toggle (no end) blocks all slots with no ready-by. If `end` is beyond the horizon there is no ready-by. Gap comfort is off (`water_heating_max_gap_hours = 0`) while any slot is blocked.
+5. **Anti-legionella.** The existing anti-legionella block runs only when the resolver blocks every slot of the horizon (HA toggle, or a window covering the horizon), with unchanged due-logic, and then replaces blocking as today (heaters get the safety `min_kwh_per_day`, no blocked slots). When a window ends inside the horizon, no safety cycle is planned in that run; normal heating after the return heats the tank.
+6. **Expiry.** `clear_expired_vacation(config_path)` runs at the start of `PlannerService.run_once`: if `enabled` and `end` is set and past, it sets `enabled: false`, `start: ""`, `end: ""` via `update_config` (durable write) and emits a `vacation_updated` socket event. The resolver ignores expired windows regardless, so a failed write does not extend vacation. Chosen over ignore-only so the UI and settings show the real state.
+7. **Replan on change.** New `ReplanReason.VACATION_CHANGE`, dispatched immediately (like plug events). Requested by the API after POST/DELETE and by `ha_socket` when the vacation entity changes between on and off. The socket remembers the last value; the first value after startup or reconnect is stored without a replan.
+8. **API** in `backend/api/routers/water.py`: `GET /api/water/vacation` returns `{active, scheduled, source, start, end, ha_entity_id, ha_state, ha_controllable}` from the resolver (reads the HA entity). `POST` body `{start?, end}` (local `YYYY-MM-DDTHH:MM`, end required, end after both start and now, window at most 365 days) writes `enabled: true`, `start`, `end` with `update_config`. `DELETE` clears the window and, if the HA entity is ON, turns it off with `get_ha_action_client().call_service(domain, "turn_off", entity_id)` for `input_boolean` and `switch`; other domains return 409 with a message naming the entity. Both request a replan and emit `vacation_updated`.
+9. **Frontend.** `Api.vacation.{status,schedule,cancel}` replace the `configSave` vacation call. The Vacation popover has two `datetime-local` inputs (start defaults to now, end required) and the existing presets (1, 3, 7, 14, 30 days, covering the requested +1d/+3d/+7d/+14d) plus the existing custom day stepper (1-365); both fill end = start + N local days (no `toISOString` slicing). The start button reads "Start Vacation (N days)" with N the whole days between the inputs. The button shows "On" when active, "Scheduled" when scheduled, else the default length. Popover text shows "Scheduled: A to B" or "Active until B" ("Active from Home Assistant" with no end), and a cancel action ("Turn off Vacation Mode"; "Cancel scheduled vacation" for scheduled). Dashboard uses the same status (initial fetch, `vacation_updated`, `ha_entity_change` for the vacation entity, `config-updated`, 60 s refresh) and drops its own derivation. Existing components (`QuickAction`, `PillButton`, `Select`) and design tokens are reused.
+10. **Migration.** `end_date` (date string, written by the old UI) becomes `end = <end_date>T23:59` local; empty or invalid `end_date` becomes `end: ""`; `start: ""` is added. `enabled` is preserved, so legacy enabled-without-end stays active until turned off. An old `end_date` already in the past means the configured vacation expires at the next plan, which is what the UI promised.
+11. **Notifications.** New flag `executor.notifications.on_vacation_change` (default true). The executor tick resolves vacation and, on a change of `active` versus the previous tick, sends "Vacation mode started (until <end>)" or "Vacation mode ended" via the dispatcher. The first tick after startup sets the baseline without notifying.
+12. **Health.** Existing optional-entity check for `input_sensors.vacation_mode` stays. Added: warning when the entity is a domain that Darkstar cannot switch off (not `input_boolean`/`switch`), and warning when `end` or `start` is present but unparseable or `end <= start`.
+13. **Onboarding.** New entity role `vacation_mode` (domains `input_boolean`, `switch`; name regex `vacation|away|holiday|semester`) gives an optional "Vacation switch" field on the Water heater step. The role maps to `input_sensors.vacation_mode` automatically.
+14. **Unit detection.** Not applicable: no sensor with units is added.
+15. **`analyst.py`** replaces the dead `learning.vacation_mode_enabled` read with the resolver result.
+
+## Risks / Trade-offs
+
+- A window that ends inside the horizon skips the safety cycle in that run; after the return the tank is heated normally. Accepted.
+- The ready-by constraint only exists once `end` is inside the horizon; until then nothing is heated and later runs plan the preheat when the horizon reaches it. A return less than 12 h away makes the eligible slots start at now.
+- The ready-by shortfall is soft, so an infeasible preheat (for example a very expensive or capped grid) degrades instead of failing the plan.
+- `datetime-local` has no timezone; the browser value is submitted as-is and interpreted in the config timezone, so a browser in another timezone still selects Darkstar-local times (UI labels show the config timezone name).
+- Expiry clearing writes config from the plan run; the resolver is the safety net if the write fails.

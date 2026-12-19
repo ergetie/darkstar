@@ -190,6 +190,23 @@ class TestStrategyAdviceIntegration(unittest.IsolatedAsyncioTestCase):
     """Test integration of price advice into strategy advice, incl. degradation paths."""
 
     @patch("backend.api.routers.analyst.load_yaml")
+    async def test_vacation_advice_follows_the_resolver_window(self, mock_load_config):
+        """An active vacation window (not the old dead learning key) adds the advice."""
+        mock_load_config.return_value = {
+            "price_forecast": {"enabled": False},
+            "timezone": "Europe/Stockholm",
+            "water_heating": {
+                "vacation_mode": {"enabled": True, "start": "", "end": "2099-01-01T10:00"}
+            },
+        }
+        result = await _get_strategy_advice()
+        self.assertIn("mode", [item["category"] for item in result["advice"]])
+
+        mock_load_config.return_value["water_heating"]["vacation_mode"]["end"] = "2020-01-01T10:00"
+        result = await _get_strategy_advice()
+        self.assertNotIn("mode", [item["category"] for item in result["advice"]])
+
+    @patch("backend.api.routers.analyst.load_yaml")
     @patch("backend.core.price_outlook.get_price_window_averages")
     @patch("backend.api.routers.analyst._get_today_avg_spot_price", new_callable=AsyncMock)
     @patch("backend.core.price_outlook.get_daily_outlook")

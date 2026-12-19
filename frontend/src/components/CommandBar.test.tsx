@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CommandBar from './CommandBar'
-import { Api, type EVChargerState } from '../lib/api'
+import { Api, type EVChargerState, type VacationStatus } from '../lib/api'
 import { useSocket } from '../lib/hooks'
 
 const toast = vi.fn()
 
 vi.mock('../lib/api', () => ({
+    ApiError: class ApiError extends Error {},
     Api: {
+        vacation: { status: vi.fn(), schedule: vi.fn(), cancel: vi.fn() },
         executor: {
             quickAction: { set: vi.fn(), clear: vi.fn() },
             pause: vi.fn(),
@@ -57,6 +59,21 @@ function charger(overrides: Partial<EVChargerState> = {}): EVChargerState {
     }
 }
 
+function vacationStatus(overrides: Partial<VacationStatus> = {}): VacationStatus {
+    return {
+        active: false,
+        scheduled: false,
+        source: null,
+        start: null,
+        end: null,
+        timezone: 'Europe/Stockholm',
+        ha_entity_id: 'input_boolean.vacation',
+        ha_state: 'off',
+        ha_controllable: true,
+        ...overrides,
+    }
+}
+
 function renderBar(props: Partial<React.ComponentProps<typeof CommandBar>> = {}) {
     const onRefresh = vi.fn()
     const onEvRefresh = vi.fn()
@@ -67,8 +84,7 @@ function renderBar(props: Partial<React.ComponentProps<typeof CommandBar>> = {})
             executorStatus={null}
             automationConfig={null}
             schedulerStatus={null}
-            vacationMode={false}
-            vacationModeHA={false}
+            vacation={null}
             waterBoostActive={null}
             waterHeaters={[]}
             soc={40}
@@ -248,6 +264,121 @@ describe('CommandBar Boost and Vacation', () => {
     })
 })
 
+describe('CommandBar Vacation scheduler', () => {
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    const openVacation = () => fireEvent.click(screen.getByRole('button', { name: /^Vacay/ }))
+
+    it('preset at 23:30 fills local dates with no UTC day shift', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 24, 23, 30) })
+        vi.mocked(Api.vacation.schedule).mockResolvedValue(vacationStatus({ active: true, source: 'ui' }))
+        const { onRefresh } = renderBar()
+        openVacation()
+        fireEvent.click(screen.getByRole('radio', { name: '7d' }))
+        expect(screen.getByLabelText('Vacation start')).toHaveValue('2026-12-24T23:30')
+        expect(screen.getByLabelText('Vacation end')).toHaveValue('2026-12-31T23:30')
+        fireEvent.click(screen.getByRole('button', { name: 'Start Vacation (7 days)' }))
+        await waitFor(() => expect(Api.vacation.schedule).toHaveBeenCalledWith('2026-12-24T23:30', '2026-12-31T23:30'))
+        await waitFor(() => expect(onRefresh).toHaveBeenCalled())
+    })
+
+    it('custom stepper sets the end and the button days', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 20, 8, 0) })
+        vi.mocked(Api.vacation.schedule).mockResolvedValue(vacationStatus({ active: true, source: 'ui' }))
+        renderBar()
+        openVacation()
+        fireEvent.click(screen.getByRole('button', { name: /Vacation length: 3d, tap to type/ }))
+        const input = screen.getByRole('spinbutton', { name: 'Vacation length' })
+        fireEvent.change(input, { target: { value: '10' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(screen.getByLabelText('Vacation end')).toHaveValue('2026-12-30T08:00')
+        fireEvent.click(screen.getByRole('button', { name: 'Start Vacation (10 days)' }))
+        await waitFor(() => expect(Api.vacation.schedule).toHaveBeenCalledWith('2026-12-20T08:00', '2026-12-30T08:00'))
+    })
+
+    it('schedules a future window and then shows Scheduled', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 20, 8, 0) })
+        vi.mocked(Api.vacation.schedule).mockResolvedValue(
+            vacationStatus({ scheduled: true, source: null, start: '2026-12-21T08:00', end: '2026-12-26T08:00' }),
+        )
+        renderBar()
+        openVacation()
+        fireEvent.change(screen.getByLabelText('Vacation start'), { target: { value: '2026-12-21T08:00' } })
+        fireEvent.change(screen.getByLabelText('Vacation end'), { target: { value: '2026-12-26T08:00' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Start Vacation (5 days)' }))
+        await waitFor(() => expect(Api.vacation.schedule).toHaveBeenCalledWith('2026-12-21T08:00', '2026-12-26T08:00'))
+    })
+
+    it('shows the scheduled window and cancels it', async () => {
+        vi.mocked(Api.vacation.cancel).mockResolvedValue(vacationStatus())
+        renderBar({
+            vacation: vacationStatus({ scheduled: true, start: '2026-12-21T08:00', end: '2026-12-26T08:00' }),
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^Vacay Scheduled/ }))
+        expect(screen.getByText('Scheduled: 2026-12-21 08:00 to 2026-12-26 08:00')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel scheduled vacation' }))
+        await waitFor(() => expect(Api.vacation.cancel).toHaveBeenCalled())
+    })
+
+    it('shows the active end and turns vacation off', async () => {
+        vi.mocked(Api.vacation.cancel).mockResolvedValue(vacationStatus())
+        const listener = vi.fn()
+        window.addEventListener('config-updated', listener)
+        renderBar({
+            vacation: vacationStatus({
+                active: true,
+                source: 'ui',
+                start: '2026-12-20T08:00',
+                end: '2026-12-30T18:00',
+            }),
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^Vacay On/ }))
+        expect(screen.getByText('Active until 2026-12-30 18:00')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Turn off Vacation Mode' }))
+        await waitFor(() => expect(Api.vacation.cancel).toHaveBeenCalled())
+        await waitFor(() => expect(listener).toHaveBeenCalled())
+        window.removeEventListener('config-updated', listener)
+    })
+
+    it('active from Home Assistant says so and cancel switches the entity off via the API', async () => {
+        vi.mocked(Api.vacation.cancel).mockResolvedValue(vacationStatus())
+        renderBar({ vacation: vacationStatus({ active: true, source: 'ha', ha_state: 'on' }) })
+        fireEvent.click(screen.getByRole('button', { name: /^Vacay On/ }))
+        expect(screen.getByText('Active from Home Assistant')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Turn off Vacation Mode' }))
+        await waitFor(() => expect(Api.vacation.cancel).toHaveBeenCalled())
+    })
+
+    it('read-only Home Assistant entity cannot be cancelled from Darkstar', () => {
+        renderBar({
+            vacation: vacationStatus({
+                active: true,
+                source: 'ha',
+                ha_state: 'on',
+                ha_controllable: false,
+                ha_entity_id: 'binary_sensor.away',
+            }),
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^Vacay On/ }))
+        expect(screen.getByText(/Switch off binary_sensor.away in Home Assistant/)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Turn off Vacation Mode' })).toBeDisabled()
+    })
+
+    it('requires an end after the start', () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 20, 8, 0) })
+        renderBar()
+        openVacation()
+        fireEvent.change(screen.getByLabelText('Vacation end'), { target: { value: '' } })
+        expect(screen.getByRole('button', { name: /^Start Vacation/ })).toBeDisabled()
+        fireEvent.change(screen.getByLabelText('Vacation end'), { target: { value: '2026-12-19T08:00' } })
+        expect(screen.getByRole('button', { name: /^Start Vacation/ })).toBeDisabled()
+        fireEvent.change(screen.getByLabelText('Vacation end'), { target: { value: '2026-12-21T08:00' } })
+        expect(screen.getByRole('button', { name: 'Start Vacation (1 day)' })).toBeEnabled()
+    })
+})
+
 describe('CommandBar planner feedback', () => {
     function handlers() {
         const map: Record<string, (data: unknown) => void> = {}
@@ -288,18 +419,6 @@ describe('CommandBar level popovers', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Water 3 · Neutral/ }))
         fireEvent.click(screen.getByRole('radio', { name: /Economy/ }))
         expect(onSetComfortLevel).toHaveBeenCalledWith(1)
-    })
-
-    it('vacation accepts a custom number of days', async () => {
-        vi.mocked(Api.configSave).mockResolvedValue({} as never)
-        renderBar()
-        fireEvent.click(screen.getByRole('button', { name: /^Vacay/ }))
-        fireEvent.click(screen.getByRole('button', { name: /Vacation length: 3d, tap to type/ }))
-        const input = screen.getByRole('spinbutton', { name: 'Vacation length' })
-        fireEvent.change(input, { target: { value: '10' } })
-        fireEvent.keyDown(input, { key: 'Enter' })
-        fireEvent.click(screen.getByRole('button', { name: 'Start Vacation (10 days)' }))
-        await waitFor(() => expect(Api.configSave).toHaveBeenCalled())
     })
 })
 

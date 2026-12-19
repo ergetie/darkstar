@@ -15,6 +15,7 @@ function humanizeConfigKey(key: string): string {
 }
 
 function defaultHint(field: BaseField): string {
+    if (field.disabled && field.helper) return field.helper
     if (field.showIf) {
         return `Requires "${humanizeConfigKey(field.showIf.configKey)}" to be set`
     }

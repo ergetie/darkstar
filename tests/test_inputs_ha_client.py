@@ -571,3 +571,58 @@ async def test_planner_read_of_recovered_soc_discards_pending_recovery():
     assert state["soc_status"] == "live"
     spy.assert_called_once_with("ev1")
     assert consume_soc_recoveries() == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entity", "ha_value", "expected"),
+    [
+        ("input_boolean.vacation", True, True),
+        ("input_boolean.vacation", False, False),
+        (None, True, False),
+    ],
+)
+async def test_initial_state_carries_vacation_entity(entity, ha_value, expected):
+    from backend.core.ha_client import get_initial_state
+
+    sensors = {"battery_soc": "sensor.soc"}
+    if entity:
+        sensors["vacation_mode"] = entity
+    config = {"system": {"battery": {"capacity_kwh": 10.0}}, "input_sensors": sensors}
+    with (
+        patch("backend.core.ha_client.secrets.load_yaml", return_value=config),
+        patch("backend.core.ha_client.secrets.load_home_assistant_config", return_value={}),
+        patch(
+            "backend.core.ha_client.get_ha_entity_state",
+            new_callable=AsyncMock,
+            return_value={"state": "55.0"},
+        ),
+        patch(
+            "backend.core.ha_client.get_ha_bool", new_callable=AsyncMock, return_value=ha_value
+        ) as ha_bool,
+    ):
+        state = await get_initial_state()
+    assert state["vacation_mode"] is expected
+    assert ha_bool.await_count == (1 if entity else 0)
+
+
+@pytest.mark.asyncio
+async def test_initial_state_vacation_false_on_read_error():
+    from backend.core.ha_client import get_initial_state
+
+    config = {
+        "system": {"battery": {"capacity_kwh": 10.0}},
+        "input_sensors": {"battery_soc": "sensor.soc", "vacation_mode": "input_boolean.v"},
+    }
+    with (
+        patch("backend.core.ha_client.secrets.load_yaml", return_value=config),
+        patch("backend.core.ha_client.secrets.load_home_assistant_config", return_value={}),
+        patch(
+            "backend.core.ha_client.get_ha_entity_state",
+            new_callable=AsyncMock,
+            return_value={"state": "55.0"},
+        ),
+        patch("backend.core.ha_client.get_ha_bool", new_callable=AsyncMock, side_effect=OSError),
+    ):
+        state = await get_initial_state()
+    assert state["vacation_mode"] is False

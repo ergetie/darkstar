@@ -516,6 +516,15 @@ class KeplerSolver:
                 water_min_kwh_violation[d] = pulp.LpVariable.dicts(  # type: ignore[reportUnknownMemberType]
                     f"water_min_kwh_violation_{safe_d}", range(100), lowBound=0.0
                 )
+        # Per-device soft ready-by shortfall (vacation preheat before the return)
+        water_ready_shortfall: dict[str, Any] = {}
+        if water_enabled:
+            for heater in water_heaters:
+                if heater.ready_slots and heater.ready_kwh > 0:
+                    safe_d = heater.id.replace("-", "_").replace(".", "_")
+                    water_ready_shortfall[heater.id] = pulp.LpVariable(
+                        f"water_ready_shortfall_{safe_d}", lowBound=0.0
+                    )
 
         # Initial SoC Constraint
         initial_soc: float = max(0.0, min(config.capacity_kwh, input_data.initial_soc_kwh))
@@ -818,9 +827,15 @@ class KeplerSolver:
             if water_enabled:
                 for heater in water_heaters:
                     d = heater.id
+                    blocked_set = set(heater.blocked_slots or ())
+                    if t in blocked_set:
+                        # Blocked wins over a mid-block lock on the same slot.
+                        prob += water_heat[d][t] == 0
+                        if d in water_boost:
+                            prob += water_boost[d][t] == 0
                     if heater.force_on_slots:
                         for t_idx in heater.force_on_slots:
-                            if 0 <= t_idx < T:
+                            if 0 <= t_idx < T and t_idx not in blocked_set:
                                 prob += water_heat[d][t_idx] == 1
 
             # Battery Dynamics Constraint
@@ -1146,6 +1161,7 @@ class KeplerSolver:
 
             for heater in water_heaters:
                 d = heater.id
+                blocked_slot_set = set(heater.blocked_slots or ())
                 # Per-device kWh per slot (power differs between heaters)
 
                 # Constraint 1: Per-device, per-day daily minimum (task 2.4)
@@ -1159,13 +1175,27 @@ class KeplerSolver:
                     else:
                         day_min_kwh = heater.min_kwh_per_day
 
-                    if day_min_kwh > 0:
+                    # A quota day with a blocked slot (vacation) has no minimum.
+                    day_has_blocked = any(t in blocked_slot_set for t, _ in day_slots)
+                    if day_min_kwh > 0 and not day_has_blocked:
                         prob += (  # type: ignore[operator]
                             pulp.lpSum(
                                 water_heat[d][t] * heater.power_kw * hours for t, hours in day_slots
                             )
                             >= day_min_kwh - water_min_kwh_violation[d][i]
                         )
+
+                # Soft ready-by: heat at least ready_kwh in the given slots.
+                if d in water_ready_shortfall and heater.ready_slots:
+                    prob += (  # type: ignore[operator]
+                        pulp.lpSum(
+                            water_heat[d][t] * heater.power_kw * slot_hours[t]
+                            for t in heater.ready_slots
+                            if 0 <= t < T
+                        )
+                        + water_ready_shortfall[d]
+                        >= heater.ready_kwh
+                    )
 
                 # Constraint 2: Per-device soft block breaker (task 2.5). Only for
                 # heaters with spacing < cap; otherwise the flow graph prices overshoot.
@@ -1235,6 +1265,11 @@ class KeplerSolver:
                 )
                 * config.water_reliability_penalty_sek
                 if water_enabled
+                else 0.0
+            )
+            + (
+                pulp.lpSum(water_ready_shortfall.values()) * config.water_reliability_penalty_sek
+                if water_ready_shortfall
                 else 0.0
             )
         )

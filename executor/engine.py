@@ -580,6 +580,8 @@ class ExecutorEngine:
         self._plug_in_reminder_sent: dict[str, datetime] = {}
         # ev-soc-staleness: chargers already notified in their current stale episode
         self._soc_stale_notified: set[str] = set()
+        # Effective vacation state of the previous tick; None until the first tick.
+        self._vacation_active: bool | None = None
 
         # Config and profile mtime caching
         self._config_mtime: float | None = None
@@ -1840,6 +1842,7 @@ class ExecutorEngine:
                 slot = self._gate_ev_plan_on_plug_state(slot, plug_states)
             if self._has_ev_charger and config.ev_chargers:
                 await self._check_ev_soc_stale()
+            await self._check_vacation_change(now)
 
             # 4. Check for active Quick Action OR Water Boost
             quick_action = self._get_quick_action_status()
@@ -4983,6 +4986,40 @@ class ExecutorEngine:
                 await self.dispatcher.notify_plug_in_reminder(message)
             except Exception as e:
                 logger.warning("Failed to send plug-in reminder: %s", describe_exception(e))
+
+    async def _check_vacation_change(self, now: datetime) -> None:
+        """Notify when the effective vacation state changes between ticks.
+
+        The first tick after startup only sets the baseline. Gated on
+        ``notifications.on_vacation_change`` inside the dispatcher.
+        """
+        try:
+            from backend.core.vacation import format_local_datetime, resolve_vacation
+
+            full_config = self._full_config
+            sensors: Any = full_config.get("input_sensors") or {}
+            entity: Any = (
+                cast("dict[str, Any]", sensors).get("vacation_mode")
+                if isinstance(sensors, dict)
+                else None
+            )
+            ha_on = False
+            if entity and self.ha_client:
+                raw = await self.ha_client.get_state_value(str(entity))
+                ha_on = str(raw).lower() in ("on", "true", "yes", "1")
+            status = resolve_vacation(full_config, ha_on, now)
+            previous = self._vacation_active
+            self._vacation_active = status.active
+            if previous is None or previous == status.active or not self.dispatcher:
+                return
+            end = (
+                format_local_datetime(status.end, pytz.timezone(self.config.timezone))
+                if status.end
+                else None
+            )
+            await self.dispatcher.notify_vacation_change(status.active, end)
+        except Exception as e:
+            logger.warning("Vacation change check failed: %s", describe_exception(e))
 
     async def _check_ev_soc_stale(self) -> None:
         """Notify once per stale-SoC episode (ev-soc-staleness).

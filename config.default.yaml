@@ -76,7 +76,8 @@ water_heating:
     anti_legionella_temp_c: 65        # Target temperature for safety cycle
     anti_legionella_interval_days: 7  # Run cycle every N days
     anti_legionella_duration_hours: 3.0  # Duration at power_kw (e.g., 3h * 3kW = 9kWh)
-    end_date: ""                      # Vacation mode end date (set by UI/Automation)
+    start: ""                         # Window start, local YYYY-MM-DDTHH:MM (empty = already started)
+    end: ""                           # Window end, local YYYY-MM-DDTHH:MM (empty = until turned off)
 
 # =============================================================================
 # Entity-Centric Device Configuration (ARC15)
@@ -391,7 +392,7 @@ kepler:
 input_sensors:
   # Context sensors for ML features
   alarm_state: ""        # Alarm panel for occupancy detection (ML feature)
-  vacation_mode: ""     # Vacation mode toggle (reduces load forecasts)
+  vacation_mode: ""     # Vacation mode switch (input_boolean/switch): blocks water heating while on
 
   # Core energy sensors (real-time power)
   battery_soc: ""           # Current battery state of charge (%)
@@ -484,6 +485,7 @@ executor:
     on_soc_target_change: false        # Notify when SoC target changes
     on_override_activated: true        # Notify when manual override triggers
     on_error: true                     # Notify on executor errors
+    on_vacation_change: true           # Notify when vacation mode starts or ends
     on_ev_soc_stale: true              # Notify once when an EV's SoC reading stays unavailable (goal charging suspended)
     on_learned_parameter_change: true  # Notify when a learned battery/inverter value changes, expires or recovers
     on_inverter_mode_revert: true      # Notify once when the inverter keeps changing a setting Darkstar wrote (mode, switch)

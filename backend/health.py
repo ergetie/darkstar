@@ -694,6 +694,65 @@ class HealthChecker:
 
         return issues
 
+    def _vacation_config_issues(self) -> list[HealthIssue]:
+        from backend.core.vacation import config_timezone, parse_local_datetime
+
+        issues: list[HealthIssue] = []
+        sensors: Any = self._config.get("input_sensors") or {}
+        entity: Any = (
+            cast("dict[str, Any]", sensors).get("vacation_mode")
+            if isinstance(sensors, dict)
+            else None
+        )
+        if isinstance(entity, str) and entity:
+            domain = entity.split(".", 1)[0]
+            if domain not in ("input_boolean", "switch"):
+                issues.append(
+                    HealthIssue(
+                        category="config",
+                        severity="warning",
+                        message=f"Vacation entity {entity} cannot be turned off by Darkstar",
+                        guidance=(
+                            "Darkstar can only switch input_boolean or switch entities. Use one "
+                            "of those for input_sensors.vacation_mode, or turn vacation off in "
+                            "Home Assistant."
+                        ),
+                        entity_id=entity,
+                        code="VACATION_ENTITY_READ_ONLY",
+                    )
+                )
+
+        water: Any = self._config.get("water_heating") or {}
+        vacation: Any = (
+            cast("dict[str, Any]", water).get("vacation_mode") if isinstance(water, dict) else None
+        )
+        if isinstance(vacation, dict):
+            tz = config_timezone(self._config)
+            window = cast("dict[str, Any]", vacation)
+            problem: str | None = None
+            try:
+                start = parse_local_datetime(window.get("start"), tz)
+                end = parse_local_datetime(window.get("end"), tz)
+                if start is not None and end is not None and end <= start:
+                    problem = "end is not after start"
+            except ValueError as exc:
+                problem = str(exc)
+            if problem:
+                issues.append(
+                    HealthIssue(
+                        category="config",
+                        severity="warning",
+                        message=f"Vacation window is invalid: {problem}",
+                        guidance=(
+                            "Set water_heating.vacation_mode.start and .end as local "
+                            "YYYY-MM-DDTHH:MM with end after start, or clear both. Until fixed "
+                            "the window is ignored."
+                        ),
+                        code="VACATION_WINDOW_INVALID",
+                    )
+                )
+        return issues
+
     def _validate_config_structure(self) -> list[HealthIssue]:
         """Validate config has required sections and correct types."""
         issues: list[HealthIssue] = []
@@ -784,6 +843,11 @@ class HealthChecker:
                         "or set system.has_water_heater to false.",
                     )
                 )
+
+        # Vacation setup (water heating only): the HA entity must be switchable by
+        # Darkstar, and a configured window must parse with end after start.
+        if system_cfg.get("has_water_heater", True):
+            issues.extend(self._vacation_config_issues())
 
         # Solar misconfiguration = warning (PV forecasts will be zero)
         if system_cfg.get("has_solar", True):

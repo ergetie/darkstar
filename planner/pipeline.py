@@ -34,6 +34,7 @@ from backend.core.ev_power import (
     charger_power_limits,
     nominal_voltage_v,
 )
+from backend.core.vacation import resolve_vacation, vacation_slot_indices
 from backend.core.version import get_version
 from backend.core.water_heating import active_water_heaters, validate_water_heating_config
 from backend.learning.learned_parameters import (
@@ -2098,80 +2099,100 @@ class PlannerPipeline:
                 ev_chargers_cfg, ev_charger_states_with_goal, ev_voltage, kepler_input.slots
             )
 
-            # Rev K19: Vacation Mode Anti-Legionella
+            # Rev K19: Vacation mode (per-slot water heating block + anti-legionella)
         vacation_cfg = water_cfg.get("vacation_mode", {})
-        vacation_enabled = vacation_cfg.get("enabled", False)
         schedule_anti_legionella = False
         sqlite_path: str = ""
 
-        # HA entity can override config when ON
-        ha_vacation = initial_state.get("vacation_mode", False)
-        if ha_vacation:
-            vacation_enabled = True
+        vacation = resolve_vacation(
+            active_config, bool(initial_state.get("vacation_mode", False)), now_slot.to_pydatetime()
+        )
+        blocked_slots, ready_slots = vacation_slot_indices(
+            vacation, kepler_input.slots, now_slot.to_pydatetime(), tz
+        )
 
         # Vacation mode only affects water heating: nothing to do without a heater.
-        if vacation_enabled and has_water_heater:
-            logger.info("Vacation mode enabled - disabling comfort-based water heating")
-            # Disable water heating (clear the per-device list)
-            kepler_config.water_heaters = []
+        if blocked_slots and has_water_heater and kepler_config.water_heaters:
+            logger.info(
+                "Vacation mode: water heating blocked in %d of %d slots (source=%s)",
+                len(blocked_slots),
+                len(kepler_input.slots),
+                vacation.source,
+            )
             kepler_config.water_heating_max_gap_hours = 0.0
 
-            # Check if anti-legionella cycle is due
-            sqlite_path = active_config.get("learning", {}).get(
-                "sqlite_path", "data/planner_learning.db"
-            )
-            last_al = load_last_anti_legionella(sqlite_path)
-
-            # Smart detection: If water was already heated today (≥2 kWh), treat as done
-            ha_water_today_total = (
-                sum(water_heated_today_by_id.values())
-                if water_heated_today_by_id
-                else ha_water_today_total
-            )
-            if last_al is None and ha_water_today_total >= 2.0:
-                logger.info(
-                    "Vacation mode: No prior anti-legionella record, but %.1f kWh already heated today. "
-                    "Setting last_anti_legionella_at to today.",
-                    ha_water_today_total,
-                )
-                if publish_state:
-                    save_last_anti_legionella(sqlite_path, now_slot.to_pydatetime())
-                last_al = now_slot.to_pydatetime()
-
-            days_since = (
-                (now_slot.to_pydatetime().replace(tzinfo=None) - last_al.replace(tzinfo=None)).days
-                if last_al
-                else 999
-            )
-            interval_days = int(vacation_cfg.get("anti_legionella_interval_days", 7))
-
-            if days_since >= (interval_days - 1) and now_slot.hour >= 14:
-                duration_hours = float(vacation_cfg.get("anti_legionella_duration_hours", 3.0))
-                # Rebuild per-device water heaters for anti-legionella
-                # Each heater runs for duration_hours, min_kwh = power_kw * duration_hours
-                from planner.solver.adapter import build_water_heater_inputs
-
-                al_heaters = build_water_heater_inputs(
-                    water_heaters_cfg, active_config.get("water_heating", {}), water_heater_states
-                )
-                for h in al_heaters:
-                    h.min_kwh_per_day = h.power_kw * duration_hours
-                kepler_config.water_heaters = al_heaters
-                al_kwh_total = sum(h.min_kwh_per_day for h in al_heaters)
-                schedule_anti_legionella = True
-                logger.info(
-                    "Anti-legionella due: %d days since last (interval=%d). Scheduling %.1f kWh across %d heaters.",
-                    days_since,
-                    interval_days,
-                    al_kwh_total,
-                    len(al_heaters),
-                )
+            if len(blocked_slots) < len(kepler_input.slots):
+                # Window ends (or starts) inside the horizon: block per slot and
+                # require the daily minimum to be heated before the return.
+                for heater in kepler_config.water_heaters:
+                    heater.blocked_slots = list(blocked_slots)
+                    if ready_slots:
+                        heater.ready_slots = list(ready_slots)
+                        heater.ready_kwh = heater.min_kwh_per_day
             else:
-                logger.debug(
-                    "Anti-legionella not due: %d days since last, hour=%d",
-                    days_since,
-                    now_slot.hour,
+                # Whole horizon blocked: no water heating except a due anti-legionella cycle.
+                kepler_config.water_heaters = []
+
+                # Check if anti-legionella cycle is due
+                sqlite_path = active_config.get("learning", {}).get(
+                    "sqlite_path", "data/planner_learning.db"
                 )
+                last_al = load_last_anti_legionella(sqlite_path)
+
+                # Smart detection: If water was already heated today (≥2 kWh), treat as done
+                ha_water_today_total = (
+                    sum(water_heated_today_by_id.values())
+                    if water_heated_today_by_id
+                    else ha_water_today_total
+                )
+                if last_al is None and ha_water_today_total >= 2.0:
+                    logger.info(
+                        "Vacation mode: No prior anti-legionella record, but %.1f kWh already heated today. "
+                        "Setting last_anti_legionella_at to today.",
+                        ha_water_today_total,
+                    )
+                    if publish_state:
+                        save_last_anti_legionella(sqlite_path, now_slot.to_pydatetime())
+                    last_al = now_slot.to_pydatetime()
+
+                days_since = (
+                    (
+                        now_slot.to_pydatetime().replace(tzinfo=None) - last_al.replace(tzinfo=None)
+                    ).days
+                    if last_al
+                    else 999
+                )
+                interval_days = int(vacation_cfg.get("anti_legionella_interval_days", 7))
+
+                if days_since >= (interval_days - 1) and now_slot.hour >= 14:
+                    duration_hours = float(vacation_cfg.get("anti_legionella_duration_hours", 3.0))
+                    # Rebuild per-device water heaters for anti-legionella
+                    # Each heater runs for duration_hours, min_kwh = power_kw * duration_hours
+                    from planner.solver.adapter import build_water_heater_inputs
+
+                    al_heaters = build_water_heater_inputs(
+                        water_heaters_cfg,
+                        active_config.get("water_heating", {}),
+                        water_heater_states,
+                    )
+                    for h in al_heaters:
+                        h.min_kwh_per_day = h.power_kw * duration_hours
+                    kepler_config.water_heaters = al_heaters
+                    al_kwh_total = sum(h.min_kwh_per_day for h in al_heaters)
+                    schedule_anti_legionella = True
+                    logger.info(
+                        "Anti-legionella due: %d days since last (interval=%d). Scheduling %.1f kWh across %d heaters.",
+                        days_since,
+                        interval_days,
+                        al_kwh_total,
+                        len(al_heaters),
+                    )
+                else:
+                    logger.debug(
+                        "Anti-legionella not due: %d days since last, hour=%d",
+                        days_since,
+                        now_slot.hour,
+                    )
 
         logger.info(
             "Kepler input initial_soc_kwh: %.3f, water_heated_today: %.2f kWh",

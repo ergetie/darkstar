@@ -2130,6 +2130,18 @@ class ActionDispatcher:
         """
         await self._send_notification(message, title="Darkstar EV")
 
+    async def notify_vacation_change(self, started: bool, end: str | None = None) -> None:
+        """Vacation mode started (with its local end, if any) or ended."""
+        if not self.config.notifications.on_vacation_change:
+            return
+        if started:
+            suffix = f" (until {end})" if end else ""
+            await self._send_notification(
+                f"Vacation mode started{suffix}", title="Darkstar Vacation"
+            )
+        else:
+            await self._send_notification("Vacation mode ended", title="Darkstar Vacation")
+
     async def notify_inverter_mode_revert(self, message: str) -> None:
         """Inverter keeps reverting a discrete setting (inverter-revert-warning).
 

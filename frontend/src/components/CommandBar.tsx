@@ -20,7 +20,21 @@ import Card from './Card'
 import SocStepper from './ui/SocStepper'
 import QuickAction, { QuickActionChips, QuickActionSection, type QuickActionTone } from './ui/QuickAction'
 import { clampSoc } from './ui/socStepper'
-import { Api, type EVChargerState, type ExecutorStatusResponse, type PlannerSIndex } from '../lib/api'
+import {
+    Api,
+    ApiError,
+    type EVChargerState,
+    type ExecutorStatusResponse,
+    type PlannerSIndex,
+    type VacationStatus,
+} from '../lib/api'
+import {
+    addLocalDays,
+    displayLocalDateTime,
+    formatInTimeZone,
+    isEndAfterStart,
+    localDaysBetween,
+} from '../lib/localDateTime'
 import { useSocket } from '../lib/hooks'
 import { useToast } from '../lib/useToast'
 
@@ -71,8 +85,8 @@ interface CommandBarProps {
         last_run_status?: string | null
         next_run_at?: string | null
     } | null
-    vacationMode: boolean
-    vacationModeHA: boolean
+    /** Effective vacation state from the backend resolver; null until loaded */
+    vacation: VacationStatus | null
     waterBoostActive: {
         boost: boolean
         expires_at?: string
@@ -112,8 +126,7 @@ export default function CommandBar({
     executorStatus,
     automationConfig,
     schedulerStatus,
-    vacationMode,
-    vacationModeHA,
+    vacation,
     waterBoostActive,
     waterHeaters,
     hasWaterHeater = true,
@@ -130,6 +143,9 @@ export default function CommandBar({
     const [plannerProgress, setPlannerProgress] = useState<PlannerProgress | null>(null)
     const [quickActionLoading, setQuickActionLoading] = useState<string | null>(null)
     const [vacationDays, setVacationDays] = useState(VACATION_DEFAULT_DAYS)
+    /** null = start now / end derived from the length (preset or stepper) */
+    const [vacationStartInput, setVacationStartInput] = useState<string | null>(null)
+    const [vacationEndInput, setVacationEndInput] = useState<string | null>(null)
     const [boostMinutes, setBoostMinutes] = useState(BOOST_DEFAULT_MINUTES)
     const [loadingTopUp, setLoadingTopUp] = useState(false)
     const [topUpSoc, setTopUpSoc] = useState(TOP_UP_DEFAULT_SOC)
@@ -290,22 +306,33 @@ export default function CommandBar({
     const handleToggleVacation = async () => {
         setLoadingVacation(true)
         try {
-            const vacationActive = vacationMode || vacationModeHA
-            if (vacationActive) {
-                await Api.configSave({ water_heating: { vacation_mode: { enabled: false, end_date: null } } })
-                toast({ message: 'Vacation Mode Off', variant: 'success' })
+            if (isVacationActive || isVacationScheduled) {
+                await Api.vacation.cancel()
+                toast({
+                    message: isVacationActive ? 'Vacation Mode Off' : 'Scheduled vacation cancelled',
+                    variant: 'success',
+                })
             } else {
-                const days = vacationDays
-                const endDate = new Date()
-                endDate.setDate(endDate.getDate() + days)
-                const endDateStr = endDate.toISOString().split('T')[0]
-                await Api.configSave({ water_heating: { vacation_mode: { enabled: true, end_date: endDateStr } } })
-                toast({ message: `Vacation Active until ${endDateStr}`, variant: 'success' })
+                // Start "now" is taken at submit time so it never lags the clock.
+                const start = vacationStartInput ?? formatInTimeZone(new Date(), vacation?.timezone)
+                const end = vacationEndInput ?? addLocalDays(start, vacationDays)
+                const result = await Api.vacation.schedule(start, end)
+                toast({
+                    message: result.scheduled
+                        ? `Vacation scheduled ${displayLocalDateTime(start)} to ${displayLocalDateTime(end)}`
+                        : `Vacation Active until ${displayLocalDateTime(end)}`,
+                    variant: 'success',
+                })
+                setVacationStartInput(null)
+                setVacationEndInput(null)
             }
             window.dispatchEvent(new Event('config-updated'))
             onRefresh()
-        } catch {
-            toast({ message: 'Vacation toggle failed', variant: 'error' })
+        } catch (e) {
+            toast({
+                message: e instanceof ApiError ? e.message : 'Vacation change failed',
+                variant: 'error',
+            })
         } finally {
             setLoadingVacation(false)
         }
@@ -331,7 +358,30 @@ export default function CommandBar({
             : []
     const effectiveEvAmps = evAmps != null && evAmpsOptions.includes(evAmps) ? evAmps : null
     const isBoostActive = waterBoostActive?.boost ?? false
-    const isVacationActive = vacationMode || vacationModeHA
+    const isVacationActive = vacation?.active ?? false
+    const isVacationScheduled = !isVacationActive && (vacation?.scheduled ?? false)
+    const vacationStart = vacationStartInput ?? formatInTimeZone(new Date(now), vacation?.timezone)
+    const vacationEnd = vacationEndInput ?? addLocalDays(vacationStart, vacationDays)
+    const vacationWholeDays = Math.max(1, Math.ceil(localDaysBetween(vacationStart, vacationEnd) ?? 0))
+    const vacationValid = isEndAfterStart(vacationStart, vacationEnd)
+    const vacationFromHa = isVacationActive && vacation?.source === 'ha'
+    const vacationCannotCancel = vacationFromHa && !vacation?.ha_controllable
+    const vacationStatusText = isVacationScheduled
+        ? `Scheduled: ${displayLocalDateTime(vacation?.start ?? '')} to ${displayLocalDateTime(vacation?.end ?? '')}`
+        : vacationFromHa
+          ? 'Active from Home Assistant'
+          : vacation?.end
+            ? `Active until ${displayLocalDateTime(vacation.end)}`
+            : 'Active until turned off'
+    const setVacationPreset = (days: number) => {
+        setVacationDays(days)
+        setVacationEndInput(null)
+    }
+    const setVacationEnd = (value: string) => {
+        setVacationEndInput(value)
+        const days = localDaysBetween(vacationStart, value)
+        if (days !== null && days >= 1) setVacationDays(clampSoc(Math.round(days), 1, VACATION_MAX_DAYS))
+    }
     const effectiveSelectedHeaterId =
         selectedHeaterId && waterHeaters.some((heater) => heater.id === selectedHeaterId)
             ? selectedHeaterId
@@ -729,50 +779,87 @@ export default function CommandBar({
                     tone="warn"
                     title="Vacation Mode"
                     active={isVacationActive}
-                    value={isVacationActive ? 'On' : `${vacationDays}d`}
+                    value={isVacationActive ? 'On' : isVacationScheduled ? 'Scheduled' : `${vacationDays}d`}
                 >
                     {(close) => (
                         <>
-                            {isVacationActive ? (
-                                <p className="qa-status">
-                                    Vacation mode is on — normal water heating is paused; only the periodic
-                                    anti-legionella cycle runs.
-                                    {vacationModeHA && !vacationMode ? ' (Set from Home Assistant.)' : ''}
-                                </p>
+                            {isVacationActive || isVacationScheduled ? (
+                                <>
+                                    <p className="qa-status">{vacationStatusText}</p>
+                                    <p className="qa-status">
+                                        {vacationCannotCancel
+                                            ? `Switch off ${vacation?.ha_entity_id ?? 'the vacation entity'} in Home Assistant to end it.`
+                                            : vacationFromHa
+                                              ? 'Water heating is paused until the Home Assistant switch is turned off.'
+                                              : 'Normal water heating is paused; it heats again shortly before the return.'}
+                                    </p>
+                                </>
                             ) : (
-                                <QuickActionSection label="Away for">
-                                    <QuickActionChips
-                                        label="Vacation length"
-                                        options={VACATION_DAYS_OPTIONS.map((d) => ({ value: d, label: `${d}d` }))}
-                                        value={vacationDays}
-                                        onChange={setVacationDays}
-                                        disabled={loadingVacation}
-                                    />
-                                    <div className="flex items-center justify-between">
-                                        <span className="text-xs text-muted">Custom</span>
-                                        <SocStepper
-                                            value={vacationDays}
-                                            min={1}
-                                            max={VACATION_MAX_DAYS}
-                                            step={1}
-                                            unit="d"
-                                            onChange={setVacationDays}
-                                            label="Vacation length"
+                                <>
+                                    <QuickActionSection
+                                        label={`Away from${vacation?.timezone ? ` (${vacation.timezone})` : ''}`}
+                                    >
+                                        <input
+                                            type="datetime-local"
+                                            className="input"
+                                            aria-label="Vacation start"
+                                            value={vacationStart}
+                                            onChange={(e) => {
+                                                setVacationStartInput(e.target.value || null)
+                                                setVacationEndInput(null)
+                                            }}
                                             disabled={loadingVacation}
                                         />
-                                    </div>
-                                </QuickActionSection>
+                                    </QuickActionSection>
+                                    <QuickActionSection label="Back at">
+                                        <input
+                                            type="datetime-local"
+                                            className="input"
+                                            aria-label="Vacation end"
+                                            value={vacationEnd}
+                                            onChange={(e) => setVacationEnd(e.target.value)}
+                                            disabled={loadingVacation}
+                                        />
+                                        <QuickActionChips
+                                            label="Vacation length"
+                                            options={VACATION_DAYS_OPTIONS.map((d) => ({ value: d, label: `${d}d` }))}
+                                            value={vacationDays}
+                                            onChange={setVacationPreset}
+                                            columns={VACATION_DAYS_OPTIONS.length}
+                                            disabled={loadingVacation}
+                                        />
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs text-muted">Custom</span>
+                                            <SocStepper
+                                                value={vacationDays}
+                                                min={1}
+                                                max={VACATION_MAX_DAYS}
+                                                step={1}
+                                                unit="d"
+                                                onChange={setVacationPreset}
+                                                label="Vacation length"
+                                                disabled={loadingVacation}
+                                            />
+                                        </div>
+                                    </QuickActionSection>
+                                </>
                             )}
                             <button
                                 type="button"
                                 className="qa-submit"
-                                data-variant={isVacationActive ? 'stop' : undefined}
-                                disabled={loadingVacation}
+                                data-variant={isVacationActive || isVacationScheduled ? 'stop' : undefined}
+                                disabled={
+                                    loadingVacation ||
+                                    vacationCannotCancel ||
+                                    (!isVacationActive && !isVacationScheduled && !vacationValid)
+                                }
                                 onClick={() => handleToggleVacation().then(close)}
                             >
                                 {isVacationActive
                                     ? 'Turn off Vacation Mode'
-                                    : `Start Vacation (${vacationDays} ${vacationDays === 1 ? 'day' : 'days'})`}
+                                    : isVacationScheduled
+                                      ? 'Cancel scheduled vacation'
+                                      : `Start Vacation (${vacationWholeDays} ${vacationWholeDays === 1 ? 'day' : 'days'})`}
                             </button>
                         </>
                     )}

@@ -933,6 +933,7 @@ function WaterStep(props: StepProps) {
             />
             <EntityInput props={props} path={`${itemPath}.target_entity`} label="Control entity" required />
             <EntityInput props={props} path={`${itemPath}.sensor`} label="Power sensor" />
+            <EntityInput props={props} path="input_sensors.vacation_mode" label="Vacation switch (optional)" />
             <ToggleField
                 config={props.config}
                 update={props.update}
@@ -1416,6 +1417,7 @@ function ReviewStep(props: StepProps) {
             path.startsWith('nordpool')
         )
             return 'pricing'
+        if (path === 'input_sensors.vacation_mode') return 'water'
         if (path.startsWith('input_sensors')) return 'sensors'
         if (path.startsWith('battery')) return 'battery'
         if (path.startsWith('water_heaters')) return 'water'
@@ -1708,7 +1710,10 @@ export const steps: StepDefinition[] = [
         component: WaterStep,
         buildPatch: (config) => {
             const waterHeaters = getPath(config, 'water_heaters')
-            return waterHeaters === undefined ? {} : { water_heaters: waterHeaters }
+            return {
+                ...(waterHeaters === undefined ? {} : { water_heaters: waterHeaters }),
+                ...patchFor(config, ['input_sensors.vacation_mode']),
+            }
         },
         isComplete: (config) =>
             getPath(config, 'water_heaters.0.enabled') === true &&

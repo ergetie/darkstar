@@ -48,6 +48,7 @@ type NotificationSettings = {
     on_ev_soc_stale?: boolean
     on_learned_parameter_change?: boolean
     on_inverter_mode_revert?: boolean
+    on_vacation_change?: boolean
     on_ev_plug_in_reminder?: boolean
     ev_plug_in_reminder_minutes?: number
 }
@@ -1629,6 +1630,11 @@ export default function Executor() {
                                         key: 'on_inverter_mode_revert',
                                         label: 'Inverter Mode Reverted',
                                         desc: 'When the inverter keeps changing a setting Darkstar wrote',
+                                    },
+                                    {
+                                        key: 'on_vacation_change',
+                                        label: 'Vacation Started / Ended',
+                                        desc: 'When vacation mode starts or ends',
                                     },
                                     {
                                         key: 'on_ev_plug_in_reminder',

@@ -254,7 +254,7 @@ Top Up force-charges the battery to a target you pick (30, 50, 80, or 100%) for 
 
 Boost heats your water to the boost temperature right now, for a duration you pick (30 minutes, 1 hour, or 2 hours), with a countdown while it runs. The boost automatically cancels if the battery gets too low, so comfort never drains your reserve.
 
-Vacay turns on Vacation Mode for a number of days you pick (1 to 30) and turns itself off automatically when that period ends.
+Vacay schedules Vacation Mode: pick when you leave and when you are back (or use the 1, 3, 7, 14 or 30 day presets and a custom day count). A window that starts later is shown as Scheduled, an active one shows when it ends, and it turns itself off when the end passes. You can cancel it from the same popover.
 
 The Risk and Water comfort selectors (levels 1–5) tune how boldly the planner chases savings versus how much safety margin and hot-water comfort it keeps. They take effect at the next planning run.`,
         aliases: ['buttons', 'pause', 'resume', 'boost', 'top up', 'force charge', 'manual control'],
@@ -269,16 +269,16 @@ The Risk and Water comfort selectors (levels 1–5) tune how boldly the planner 
         id: 'vacation-mode',
         title: 'Guide: Vacation Mode',
         summary: 'What changes while you are away, and how the tank stays safe with the anti-legionella cycle.',
-        body: `Vacation Mode tells Darkstar nobody is home. Its main effect is on water heating: the usual daily minimums are dropped to zero, so the tank isn't kept hot for no one. Everything else (battery optimization, solar, load balancing) keeps running as normal.
+        body: `Vacation Mode tells Darkstar nobody is home. Its main effect is on water heating: while you are away the heater is blocked, so the tank isn't kept hot for no one, and it heats again during the 12 hours before you return so the water is hot on arrival. Everything else (battery optimization, solar, load balancing) keeps running as normal.
 
 Even with heating effectively off, the tank can't just be left cold indefinitely — standing lukewarm water is where legionella bacteria grow. The anti-legionella safety cycle handles this: at a set interval (e.g. every few days) the heater runs for a set duration at a set high temperature, killing anything growing in the tank. The three safety-cycle settings control that temperature, interval, and duration.
 
-You can activate Vacation Mode three ways: the Vacay button on the dashboard command bar (pick 1–30 days; it turns itself off when the period ends), the toggle here in Settings, or — if configured — a Home Assistant entity (like an input boolean tied to your alarm or presence detection), which Darkstar follows live.
-
-Vacation state also feeds the load forecasting, so the system learns that away-days look different from normal days.`,
+You can activate Vacation Mode three ways: the Vacay button on the dashboard command bar (pick a start and an end, or a number of days; a later start is scheduled, and it turns itself off when the end passes), the toggle here in Settings (which stays on until you turn it off), or — if configured — a Home Assistant entity (an input boolean or switch tied to your alarm or presence detection), which Darkstar follows live. A Home Assistant switch has no end date and pauses water heating for the whole plan; cancelling from the command bar turns that switch off again.`,
         aliases: ['away mode', 'holiday', 'travel', 'legionella', 'away'],
         relatedFieldKeys: [
             'water_heating.vacation_mode.enabled',
+            'water_heating.vacation_mode.start',
+            'water_heating.vacation_mode.end',
             'water_heating.vacation_mode.anti_legionella_temp_c',
             'water_heating.vacation_mode.anti_legionella_interval_days',
             'water_heating.vacation_mode.anti_legionella_duration_hours',

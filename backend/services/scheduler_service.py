@@ -50,6 +50,7 @@ class ReplanReason(StrEnum):
     LOAD_BALANCER = "load_balancer"
     SOC_RECOVERED = "ev_soc_recovered"
     SOC_DEVIATION = "soc_deviation"
+    VACATION_CHANGE = "vacation_change"
 
 
 @dataclass

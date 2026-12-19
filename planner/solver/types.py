@@ -22,6 +22,13 @@ class WaterHeaterInput:
     max_hours_between_heating: float
     min_spacing_hours: float
     force_on_slots: list[int] | None = None
+    # Slot indices where heating is forbidden (vacation). Blocking wins over
+    # force_on_slots, and quota days containing a blocked slot have no minimum.
+    blocked_slots: list[int] | None = None
+    # Soft ready-by: heat at least ready_kwh within ready_slots (indices computed
+    # by the pipeline; the solver knows nothing about vacation).
+    ready_slots: list[int] | None = None
+    ready_kwh: float = 0.0
     heated_today_kwh: float = 0.0
     progress_source: str = "unknown"
     progress_coverage: str = "unavailable"

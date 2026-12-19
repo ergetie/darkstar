@@ -1082,7 +1082,16 @@ async def get_initial_state(
             if heater.get("id")
         ]
 
+    vacation_entity = input_sensors.get("vacation_mode")
+    vacation_on = False
+    if vacation_entity:
+        try:
+            vacation_on = await get_ha_bool(str(vacation_entity))
+        except Exception as exc:
+            logger.warning("Could not read vacation entity %s: %s", vacation_entity, exc)
+
     initial_state: dict[str, Any] = {
+        "vacation_mode": vacation_on,
         "battery_soc_percent": battery_soc_percent,
         "battery_kwh": battery_kwh,
         "battery_cost_sek_per_kwh": battery_cost_sek_per_kwh,

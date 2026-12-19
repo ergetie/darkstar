@@ -133,7 +133,7 @@ export type ConfigResponse = {
     water_heating?: {
         comfort_level?: number
         defer_up_to_hours?: number
-        vacation_mode?: { enabled?: boolean; end_date?: string | null }
+        vacation_mode?: { enabled?: boolean; start?: string; end?: string }
     }
     pricing?: {
         vat_percent?: number
@@ -1714,6 +1714,22 @@ export type EVManualChargeUpdatedEvent = {
 
 export type EVChargersResponse = EVChargerState[]
 
+/** Effective vacation state from the backend resolver (GET /api/water/vacation). */
+export interface VacationStatus {
+    active: boolean
+    scheduled: boolean
+    /** 'ha' when the Home Assistant entity is on, 'ui' for a config window */
+    source: 'ha' | 'ui' | null
+    /** Local `YYYY-MM-DDTHH:MM` in `timezone`; null when unset */
+    start: string | null
+    end: string | null
+    timezone: string
+    ha_entity_id: string | null
+    ha_state: string | null
+    /** Darkstar can switch the entity off (input_boolean / switch) */
+    ha_controllable: boolean
+}
+
 async function getJSON<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', body?: unknown): Promise<T> {
     // Strip leading slash to make paths relative - works with base href for HA Ingress
     const relativePath = path.startsWith('/') ? path.slice(1) : path
@@ -1922,6 +1938,12 @@ export const Api = {
                 'DELETE',
                 heaterIds ? { heater_ids: heaterIds } : undefined,
             ),
+    },
+    vacation: {
+        status: () => getJSON<VacationStatus>('/api/water/vacation'),
+        schedule: (start: string | null, end: string) =>
+            getJSON<VacationStatus>('/api/water/vacation', 'POST', { start, end }),
+        cancel: () => getJSON<VacationStatus>('/api/water/vacation', 'DELETE'),
     },
     // Energy stats from HA sensors
     energyToday: () => getJSON<EnergyTodayResponse>('/api/energy/today'),

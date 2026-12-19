@@ -146,6 +146,13 @@ describe('alias matching', () => {
         expect(results.some((r) => r.entry.fieldKey === 'system.grid.main_fuse_a')).toBe(true)
     })
 
+    it('away dates find the vacation window fields', () => {
+        const results = searchFields('away dates')
+        const keys = results.map((r) => r.entry.fieldKey)
+        expect(keys).toContain('water_heating.vacation_mode.start')
+        expect(keys).toContain('water_heating.vacation_mode.end')
+    })
+
     it('an alias-only token finds the guide ("breaker" → Load Balancing)', () => {
         const results = searchGuides('breaker')
         expect(results.some((r) => r.guide.id === 'load-balancing')).toBe(true)

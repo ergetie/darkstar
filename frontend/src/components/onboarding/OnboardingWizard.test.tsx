@@ -506,6 +506,44 @@ describe('OnboardingWizard', () => {
         )
     })
 
+    describe('Water heater step vacation switch', () => {
+        const waterConfig = (inputSensors: Record<string, unknown> = {}) => ({
+            ...baseConfig(),
+            system: { ...baseConfig().system, has_water_heater: true },
+            water_heaters: [
+                {
+                    id: 'main_tank',
+                    name: 'Main tank',
+                    enabled: true,
+                    power_kw: 3,
+                    type: 'binary',
+                    target_entity: 'switch.tank',
+                },
+            ],
+            input_sensors: inputSensors,
+        })
+
+        it('offers an optional vacation switch and saves without it', async () => {
+            setup('water', { config: waterConfig() })
+            expect(await screen.findByText('Vacation switch (optional)')).toBeInTheDocument()
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalled())
+            const saved = api.configSave.mock.calls[0][0] as Record<string, unknown>
+            expect(saved).toHaveProperty('water_heaters')
+            expect(saved).not.toHaveProperty('input_sensors')
+        })
+
+        it('saves a configured vacation switch under input_sensors', async () => {
+            setup('water', { config: waterConfig({ vacation_mode: 'input_boolean.vacation' }) })
+            await screen.findByText('Vacation switch (optional)')
+            fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+            await waitFor(() => expect(api.configSave).toHaveBeenCalled())
+            expect(api.configSave.mock.calls[0][0]).toEqual(
+                expect.objectContaining({ input_sensors: { vacation_mode: 'input_boolean.vacation' } }),
+            )
+        })
+    })
+
     describe('Fuse protection step', () => {
         const gridSensors = { l1: 'sensor.g1', l2: 'sensor.g2', l3: 'sensor.g3' }
         const fuseConfig = (loadBalancing: Record<string, unknown>) => ({

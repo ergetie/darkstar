@@ -878,6 +878,41 @@ def _migrate_protection_points(config: dict[str, Any]) -> tuple[dict[str, Any], 
     return config, True
 
 
+def _migrate_vacation_window(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Replace ``water_heating.vacation_mode.end_date`` with local ``start``/``end``.
+
+    A valid ``YYYY-MM-DD`` becomes ``end: <date>T23:59``; an empty or invalid value
+    becomes an empty ``end``. ``start`` is added empty. ``enabled`` is preserved,
+    so a legacy enabled vacation without an end date stays active until turned off.
+    Idempotent: once ``end_date`` is gone nothing changes.
+    """
+    water_raw: Any = config.get("water_heating")
+    if not isinstance(water_raw, dict):
+        return config, False
+    vacation_raw: Any = cast("dict[str, Any]", water_raw).get("vacation_mode")
+    if not isinstance(vacation_raw, dict):
+        return config, False
+    vacation = cast("dict[str, Any]", vacation_raw)
+    if "end_date" not in vacation:
+        return config, False
+
+    legacy = vacation.pop("end_date")
+    end = ""
+    if isinstance(legacy, str) and legacy.strip():
+        try:
+            end = f"{datetime.strptime(legacy.strip(), '%Y-%m-%d').date().isoformat()}T23:59"
+        except ValueError:
+            logger.warning(f"Dropping invalid water_heating.vacation_mode.end_date {legacy!r}")
+    if not vacation.get("end"):
+        vacation["end"] = end
+    if "start" not in vacation:
+        vacation["start"] = ""
+    logger.info(
+        f"🔄 Migrated water_heating.vacation_mode.end_date {legacy!r} to end {vacation['end']!r}"
+    )
+    return config, True
+
+
 def _migrate_target_margin(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Replace ``load_balancing.resume_margin_percent`` with ``target_margin_percent``.
 
@@ -1656,6 +1691,11 @@ def _migrate_config(
     # 2.1a1b Replace load_balancing.resume_margin_percent with target_margin_percent
     user_config, margin_changes = _migrate_target_margin(user_config)
     if margin_changes:
+        pre_merge_changes = True
+
+    # 2.1a1a Replace vacation_mode.end_date with local start/end datetimes
+    user_config, vacation_changes = _migrate_vacation_window(user_config)
+    if vacation_changes:
         pre_merge_changes = True
 
     # 2.1a1b0 Drop the unused load_safety_margin_percent keys

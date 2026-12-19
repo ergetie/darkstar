@@ -27,6 +27,8 @@ export const fieldAliases: Record<string, string[]> = {
     'export.export_floor_soc_percent': ['backup reserve', 'export stop'],
     'water_heating.vacation_mode.enabled': ['away mode', 'holiday mode'],
     'input_sensors.vacation_mode': ['away mode', 'holiday mode'],
+    'water_heating.vacation_mode.start': ['away dates', 'holiday dates', 'leaving'],
+    'water_heating.vacation_mode.end': ['away dates', 'holiday dates', 'return date', 'back home'],
     'water_heating.vacation_mode.anti_legionella_temp_c': ['legionella', 'bacteria'],
     'executor.notifications.service': ['alerts', 'push notifications', 'messages'],
     'load_balancing.give_way_order': [

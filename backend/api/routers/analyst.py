@@ -171,13 +171,15 @@ async def _get_strategy_advice() -> dict[str, Any]:
                 }
             )
 
-        # Check for vacation mode
-        learning_cfg = config.get("learning", {})
-        if learning_cfg.get("vacation_mode_enabled", False):
+        # Check for vacation mode (single resolver: window or Home Assistant entity)
+        from backend.api.routers.water import build_vacation_status
+
+        vacation = await build_vacation_status(config)
+        if vacation["active"]:
             advice_items.append(
                 {
                     "category": "mode",
-                    "message": "Vacation mode is active. Water heating is in anti-legionella mode.",
+                    "message": "Vacation mode is active. Water heating is paused until shortly before the return.",
                     "priority": "info",
                 }
             )

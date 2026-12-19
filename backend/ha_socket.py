@@ -121,6 +121,9 @@ class HAWebSocketClient:
         self.ev_charger_configs: list[
             dict[str, Any]
         ] = []  # Rev F64: Store EV config with index and name
+        # Last on/off state of the vacation entity; None until the first value after
+        # (re)connect, which is stored without a replan.
+        self._vacation_on: bool | None = None
         self.latest_values: dict[
             str, Any
         ] = {}  # Must init before _get_monitored_entities (F64 writes ev_chargers here)
@@ -367,6 +370,7 @@ class HAWebSocketClient:
             # Credentials are re-read on every attempt so a corrected token or a
             # refreshed Supervisor token is used without a restart.
             self._load_config()
+            self._vacation_on = None
             retry_cap = _RETRY_CAP_NETWORK_SECONDS
             try:
                 # Increase max_size to 10MB to handle large HA get_states responses (Rev U3)
@@ -647,6 +651,23 @@ class HAWebSocketClient:
         except Exception as e:
             logger.error("Error in EV schedule startup sync: %s", e, exc_info=True)
 
+    def _request_vacation_replan(self, raw_state: Any) -> None:
+        """Replan when the vacation entity flips on/off; the first value is stored silently."""
+        state = str(raw_state).lower()
+        if state in ("unavailable", "unknown", "none", ""):
+            return
+        vacation_on = state in ("on", "true", "yes", "1")
+        previous = self._vacation_on
+        self._vacation_on = vacation_on
+        if previous is None or previous == vacation_on:
+            return
+        try:
+            from backend.services.scheduler_service import ReplanReason, request_replan
+
+            request_replan(ReplanReason.VACATION_CHANGE)
+        except Exception as e:
+            logger.error(f"Failed to request vacation replan: {e}")
+
     def _handle_state_change(self, entity_id: str, new_state: dict[str, Any] | None) -> None:
         if not new_state:
             return
@@ -684,6 +705,7 @@ class HAWebSocketClient:
                 )
             except Exception as e:
                 logger.error(f"Failed to emit vacation_mode change: {e}")
+            self._request_vacation_replan(new_state.get("state"))
             return
 
         # Rev F64: Handle EV plug sensor changes - indexed per EV

@@ -105,6 +105,31 @@ def active_water_heaters(config: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _validate_vacation_window(config: dict[str, Any], water: dict[str, Any]) -> None:
+    from backend.core.vacation import config_timezone, parse_local_datetime
+
+    raw_vacation: Any = water.get("vacation_mode")
+    if not isinstance(raw_vacation, dict):
+        return
+    vacation = cast("dict[str, Any]", raw_vacation)
+    tz = config_timezone(config)
+    parsed: dict[str, datetime | None] = {}
+    for key in ("start", "end"):
+        try:
+            parsed[key] = parse_local_datetime(vacation.get(key), tz)
+        except ValueError as exc:
+            raise ValueError(
+                f"water_heating.vacation_mode.{key} must be a local datetime "
+                f"YYYY-MM-DDTHH:MM or empty ({exc})."
+            ) from exc
+    start, end = parsed["start"], parsed["end"]
+    if start is not None and end is not None and end <= start:
+        raise ValueError(
+            "water_heating.vacation_mode.end must be after water_heating.vacation_mode.start "
+            f"(got start {vacation.get('start')!r}, end {vacation.get('end')!r})."
+        )
+
+
 def validate_water_heating_config(config: dict[str, Any]) -> None:
     """Reject invalid scheduling values with field-specific correction guidance."""
     system: Any = config.get("system", {})
@@ -125,6 +150,8 @@ def validate_water_heating_config(config: dict[str, Any]) -> None:
             "water_heating.defer_up_to_hours must be finite and between 0 and 23 hours "
             f"inclusive (got {defer}); correct this value explicitly."
         )
+
+    _validate_vacation_window(config, water)
 
     heaters_value = config.get("water_heaters", [])
     if not isinstance(heaters_value, list):
